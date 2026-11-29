@@ -482,7 +482,7 @@ class ExplorationTests(unittest.TestCase):
         self.assertFalse(enrich.called)
         self.assertEqual(self.store.request_count(run["state"]["discovery_run"]), 0)
 
-    def test_planning_consumes_the_last_model_call_before_video_analysis(self):
+    def test_planning_leaves_the_last_model_call_for_alignment(self):
         def discovery(store, identifier, **kwargs):
             return execute_discovery(
                 store, identifier, FixtureHttp, model_runner=self.model, **kwargs
@@ -506,7 +506,7 @@ class ExplorationTests(unittest.TestCase):
                 create_recommendation(
                     self.store,
                     "youtube",
-                    max_assessments=1,
+                    max_assessments=2,
                     assessment_model="fixture-model",
                     reasoning_effort="low",
                 ),
@@ -514,6 +514,9 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(run["state"]["planning_model_calls"], 1)
         self.assertEqual(run["state"]["model_calls"], 0)
+        self.assertEqual(
+            run["settings"]["max_assessments"] - run["state"]["planning_model_calls"], 1
+        )
         self.assertEqual(run["status"], "paused")
         self.assertIn("model-call budget", run["reason"])
 

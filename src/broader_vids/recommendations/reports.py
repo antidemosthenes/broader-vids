@@ -241,6 +241,7 @@ def recommendation_report(store, identifier):
             "evidence_unavailable": sum(
                 v.get("status") == "unavailable" for v in state["evidence"].values()
             ),
+            "search_relevance_rejected": len(state.get("relevance_rejections", {})),
             "recommended": len(state["selected"]),
             "provisional_preview": len(state.get("preview", [])),
             "quality_cache_hits": len(state.get("cache_hit_ids", [])),
@@ -287,6 +288,13 @@ def write_recommendation_report(store, identifier):
         lines.extend(
             [
                 f"Recorded-course classification remains uncertain for {len(report['course_series_warnings'])} long multipart videos. Their course-series deduction is zero.",
+                "",
+            ]
+        )
+    if count := report["counts"]["search_relevance_rejected"]:
+        lines.extend(
+            [
+                f"Search relevance excluded {count} assessed candidates whose content did not verify their search topic.",
                 "",
             ]
         )

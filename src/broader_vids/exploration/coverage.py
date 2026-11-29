@@ -299,8 +299,19 @@ def record_recommendations(store, run):
     number = max(plan.get("coverage_round", value["sequence"]), value["sequence"])
     group = value["rounds"].get(owner)
     known = nodes(store)
+    from broader_vids.recommendations.relevance import (
+        RELEVANCE_RANKING_POLICY,
+        verified_origins,
+    )
+
     for item in run["state"].get("selected", []):
-        for origin in item.get("origins", []):
+        origins = (
+            verified_origins(item)
+            if run["settings"].get("ranking_policy_version", 1)
+            >= RELEVANCE_RANKING_POLICY
+            else item.get("origins", [])
+        )
+        for origin in origins:
             identifier = origin.get("node_id")
             if identifier in known:
                 counters = (

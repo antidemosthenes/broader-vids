@@ -21,6 +21,7 @@ from broader_vids.evidence.preparation_worker import (
     record_preparation_receipt,
 )
 from broader_vids.http import BudgetExhausted
+from broader_vids.recommendations.budgets import assessment_call_limit
 from broader_vids.recommendations.originality import provenance, assessment_context
 from broader_vids.recommendations.quality import (
     cached_quality,
@@ -459,6 +460,7 @@ def assess_parallel(
         )
     jar = None
     futures, stop_reason = {}, None
+    assessment_limit = assessment_call_limit(settings)
     jobs = {}
     last_heartbeat = time.monotonic()
     with ThreadPoolExecutor(
@@ -477,7 +479,7 @@ def assess_parallel(
                         cancelled.set()
                         break
                     calls_left = (
-                        settings["max_assessments"]
+                        assessment_limit
                         - state["model_calls"]
                         - state.get("planning_model_calls", 0)
                         - sum(w["model_reservation"] for w in futures.values())
@@ -503,6 +505,10 @@ def assess_parallel(
                         continue
                     allowance = min(128 * 1024 * 1024, max(0, bytes_left))
                     identifier = jobs.get(key)
+                    if identifier is None and calls_left <= 0:
+                        if not futures:
+                            stop_reason = "Recommendation model-call budget exhausted."
+                        break
                     if identifier is None:
                         identifier = create_evidence(
                             store,

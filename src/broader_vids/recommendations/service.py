@@ -41,10 +41,12 @@ from broader_vids.storage import utc_now
 from broader_vids.policy import Policy
 from broader_vids.recommendations.budgets import (
     DEFAULT_METADATA_REQUESTS,
+    assessment_call_limit,
     collection_budget_message,
 )
 from broader_vids.recommendations.ranking import (
     CURRENT_RANKING_POLICY,
+    SUPPORTED_RANKING_POLICIES,
     fair_buffer,
     screen,
     rank_slate,
@@ -74,6 +76,13 @@ from broader_vids.recommendations.screening import (
     inspection_limit,
 )
 from broader_vids.recommendations.originality import provenance, assessment_context
+from broader_vids.recommendations.relevance import (
+    RELEVANCE_RANKING_POLICY,
+    previous_travel,
+    previous_travel_inputs,
+    recent_destinations,
+    restore_search_intents,
+)
 from broader_vids.recommendations.timing import recover_elapsed, start_attempt
 from broader_vids.creators import excluded as excluded_creator, initialize_round
 
@@ -143,6 +152,7 @@ def create_recommendation(
         "screening_policy_version": 5,
         "ranking_policy_version": CURRENT_RANKING_POLICY,
         "interest_alignment_version": ALIGNMENT_VERSION,
+        "previous_travel": previous_travel(store, platform),
         "rotation_version": 2,
         "collection_policy": default_collection_policy(),
         "inspection_limit": DEFAULT_INSPECTION_LIMIT,
@@ -308,6 +318,7 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
         for row in rows:
             item = json.loads(row[0])
             recent[item.get("creator_id") or item["canonical_id"]] += 1
+        relevance_rejections = {}
         state["selected"] = rank_slate(
             candidates,
             observations,
@@ -318,7 +329,13 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
             creator_rules=state.get("creator_rules"),
             policy_version=run["settings"].get("screening_policy_version", 2),
             ranking_policy_version=run["settings"].get("ranking_policy_version", 1),
+            previous_destinations=recent_destinations(run),
+            relevance_rejections=relevance_rejections,
         )
+        if relevance_rejections:
+            state["relevance_rejections"] = relevance_rejections
+        else:
+            state.pop("relevance_rejections", None)
         return
     state["pending_at_publication"] = len(pending)
     state["published_at"] = utc_now()
@@ -380,6 +397,12 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
 def _publication_scope(store, identifier, platform):
     with store.lease(platform_lock(platform)), store.lease(identifier):
         run = store.get(identifier)
+        if (
+            run["state"]["phase"] != "published"
+            and run["settings"].get("ranking_policy_version", 1)
+            >= RELEVANCE_RANKING_POLICY
+        ):
+            run["state"]["previous_travel"] = previous_travel(store, platform)
         yield run
     if run["state"]["phase"] == "published":
         notifications.deliver_after_publication(store, identifier)
@@ -435,6 +458,8 @@ def enrich_buffer(store, run, http, remaining, save):
         raise EvidencePending(
             f"Fewer than {limit} eligible screening entries remain; quality assessment has not started."
         )
+    if run["settings"].get("ranking_policy_version", 1) >= RELEVANCE_RANKING_POLICY:
+        restore_search_intents(store, state["shortlist"], state.get("discovery_run"))
     state["phase"] = "assess"
     save()
 
@@ -544,7 +569,7 @@ def execute_recommendation(
                             2,
                             max(
                                 0,
-                                settings["max_assessments"] - state["model_calls"],
+                                assessment_call_limit(settings) - state["model_calls"],
                             ),
                         ),
                         creator_rules=state.get("creator_rules"),
@@ -552,6 +577,9 @@ def execute_recommendation(
                         reasoning_effort=settings["reasoning_effort"],
                         planning_policy=2,
                         rotation_version=settings.get("rotation_version", 1),
+                        previous_travel=previous_travel_inputs(run)
+                        if "previous_travel" in settings
+                        else None,
                         **host_options(settings.get("worker_host", "codex")),
                     )
                     save()
@@ -589,7 +617,7 @@ def execute_recommendation(
                         max_seconds=remaining(),
                         max_new_planning_calls=max(
                             0,
-                            settings["max_assessments"]
+                            assessment_call_limit(settings)
                             - state["model_calls"]
                             - state["planning_model_calls"],
                         ),
@@ -641,6 +669,7 @@ def execute_recommendation(
             if state["phase"] == "enrich":
                 enrich_buffer(store, run, http, remaining, save)
             if state["phase"] == "assess":
+                assessment_limit = assessment_call_limit(settings)
                 if prepare is prepare_evidence and assess is assess_evidence:
                     from broader_vids.recommendations.parallel import assess_parallel
 
@@ -706,7 +735,7 @@ def execute_recommendation(
                             break
                     if not observation and (
                         state["model_calls"] + state.get("planning_model_calls", 0)
-                        >= settings["max_assessments"]
+                        >= assessment_limit
                     ):
                         raise BudgetExhausted(
                             "Recommendation model-call budget exhausted; no automatic retry or score substitution."
@@ -925,9 +954,10 @@ def _validate_current_round(run):
         raise ValueError(
             "This recommendation uses unsupported round policies; start a new round."
         )
-    if settings.get("rotation_version", 1) not in (1, 2) or settings.get(
-        "ranking_policy_version", 1
-    ) not in (1, 2, 3, 4, CURRENT_RANKING_POLICY):
+    if (
+        settings.get("rotation_version", 1) not in (1, 2)
+        or settings.get("ranking_policy_version", 1) not in SUPPORTED_RANKING_POLICIES
+    ):
         raise ValueError(
             "This recommendation uses unsupported exploration or ranking settings; start a new round."
         )

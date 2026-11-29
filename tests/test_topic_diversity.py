@@ -34,13 +34,15 @@ def video(index, query, primary=None, *, title=None):
     return item, observation
 
 
-def rank(records, version=5):
+def rank(records, version=5, **kwargs):
     return rank_slate(
         [item for item, _ in records],
         {item["canonical_id"]: observation for item, observation in records},
         {"interests": ["mathematics"]},
         {key: float(key == "engagement") for key in Policy().weights},
         policy_version=version,
+        ranking_policy_version=kwargs.pop("ranking_policy", 1),
+        **kwargs,
     )
 
 
@@ -144,6 +146,104 @@ class TopicDiversityTests(unittest.TestCase):
         shared["origins"].append({"query": "second"})
         self.assertEqual(len(query_keys(shared)), 2)
         self.assertEqual(query_keys({"origins": [{"query": "!!!"}]}), frozenset())
+
+    def test_destination_prefers_an_intervening_list_and_relaxes_if_needed(self):
+        from broader_vids.recommendations.ranking import CURRENT_RANKING_POLICY
+
+        records = [
+            video(1, "Iceland campervan", "Driving Iceland"),
+            video(2, "Iceland hiking", "Icelandic trail guide"),
+            video(3, "Vietnam travel", "Vietnam food tour"),
+        ]
+        records.extend(video(i, f"Query {i}", f"Subject {i}") for i in range(4, 13))
+        for (item, _), destination in zip(records, ("IS", "IS", "VN")):
+            item["interest_alignment"] = {"travel_destinations": [destination]}
+
+        cooled = rank(
+            records, ranking_policy=CURRENT_RANKING_POLICY, previous_destinations={"IS"}
+        )
+        self.assertEqual(cooled[0]["canonical_id"], records[2][0]["canonical_id"])
+        self.assertTrue(
+            all(
+                i["canonical_id"]
+                not in {records[0][0]["canonical_id"], records[1][0]["canonical_id"]}
+                for i in cooled
+            )
+        )
+        later = rank(
+            records, ranking_policy=CURRENT_RANKING_POLICY, previous_destinations={"VN"}
+        )
+        self.assertEqual(later[0]["canonical_id"], records[0][0]["canonical_id"])
+        self.assertNotEqual(later[1]["canonical_id"], records[1][0]["canonical_id"])
+        cooled = rank(
+            records[:3],
+            ranking_policy=CURRENT_RANKING_POLICY,
+            previous_destinations={"IS"},
+        )
+        self.assertEqual(len(cooled), 3)
+        self.assertTrue(cooled[1]["selection_diversity"]["recent_destination"])
+        self.assertTrue(cooled[2]["selection_diversity"]["relaxed"])
+
+    def test_prior_destinations_follow_actual_same_platform_publication_order(self):
+        import json
+        from broader_vids.recommendations.relevance import (
+            previous_travel,
+            recent_destinations,
+        )
+        from broader_vids.recommendations.service import (
+            _publication_scope,
+            create_recommendation,
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            closing(Store(directory)) as store,
+        ):
+            set_profile(store, ["travel"])
+            item = candidate(1)
+            item["interest_alignment"] = {"travel_destinations": ["NO"]}
+
+            def publish(platform, number, timestamp, codes):
+                video = candidate(number, platform)
+                video["interest_alignment"] = {"travel_destinations": codes}
+                rid = store.create(
+                    platform,
+                    {"kind": "recommendation"},
+                    {"selected": [video], "published_at": timestamp},
+                )
+                with store.db:
+                    store.db.execute(
+                        "INSERT INTO video_state VALUES(?,?,?,0,0,1,?)",
+                        (video["canonical_id"], platform, json.dumps(video), timestamp),
+                    )
+                    store.db.execute(
+                        "INSERT INTO recommendation_exposures VALUES(?,?,1,?)",
+                        (rid, video["canonical_id"], timestamp),
+                    )
+
+            publish("youtube", 1, "2026-11-25T07:00:00+00:00", ["NO"])
+            paused = create_recommendation(
+                store,
+                "youtube",
+                assessment_model="fixture-model",
+                reasoning_effort="low",
+            )
+            store.create("youtube", {"kind": "recommendation"}, {"preview": [item]})
+            publish("youtube", 2, "2026-11-25T07:10:00+00:00", ["IS"])
+            publish("bilibili", 3, "2026-11-25T07:20:00+00:00", ["JP"])
+            self.assertEqual(
+                store.get(paused)["settings"]["previous_travel"][0][
+                    "travel_destinations"
+                ],
+                ["NO"],
+            )
+            with _publication_scope(store, paused, "youtube") as run:
+                self.assertEqual(recent_destinations(run), {"IS"})
+            self.assertEqual(
+                previous_travel(store, "bilibili")[0]["travel_destinations"], ["JP"]
+            )
+            publish("youtube", 4, "2026-11-25T07:30:00+00:00", [])
+            self.assertEqual(previous_travel(store, "youtube"), [])
 
     def test_removed_interest_branches_leave_automatic_selection_and_can_return(self):
         with (

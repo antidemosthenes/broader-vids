@@ -339,12 +339,21 @@ The [scoring document](SCORING.md) explains the formulas and limits.
 
 After quality assessment, the engine aligns assessed labels and summaries with saved interests.
 
-Selection strictly minimizes topic and query overlap before it compares scores.
-This favors distinct videos. Repeats remain possible when all remaining videos overlap.
+The same text-only batch checks each video against the search that found it.
+A search result needs a supported match to at least one search intent.
+For example, a song title with the words “Violent Crimes” does not match a search for a crime investigation.
+The check also applies to shortened queries and creator results from a search.
+An independent Home result can qualify on its own.
+The engine uses assessed content for the Familiar label and credits a search branch only for a relevant pick.
+
+When it plans travel searches, the engine prefers destinations outside the previous published list for that platform.
+Selection also prefers other destinations when it can fill the list with them.
+The cooldown covers one list. A destination can return after an intervening list omits it.
+The engine compares topic overlap and full scores after applying that preference.
 This text-only batch contains at most thirty-five candidates.
 It matches medium- or high-confidence canonical topics.
 The alignment uses assessed content, not query origin.
-New rounds use mapping policy 2 to classify the central subject.
+Mapping policy 3 classifies the central subject and checks search relevance.
 A suspected or unresolved crime investigation can match crime without confirming any allegation.
 A brief incidental mention does not establish the video's central subject.
 Confidence describes topic relevance. The rationale retains uncertainty about allegations.
@@ -352,11 +361,13 @@ The alignment preserves existing labels, manual narrow-topic feedback, and depth
 An interest edit does not trigger a full reassessment.
 
 If alignment fails, the engine retries three times after the initial call.
-It then uses exact matches and reports the fallback.
+It then uses exact saved-interest matches and reports the fallback.
+A search result with unverified relevance cannot reach the final list.
 
 The engine applies a duration deduction after the learned final score: 20 × clamp((300 − t) / 240, 0, 1).
 The deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds freeze ranking policy 5. Each round stores its policy for continuation.
+New rounds freeze ranking policy 6.
+A continuation keeps its saved query plan and checks the latest published list again before selection.
 Verified portrait dimensions, where height exceeds width, add a five-point final-score deduction.
 The engine uses saved media dimensions and reports both deductions in Score details.
 Missing dimensions give zero portrait deduction.

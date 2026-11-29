@@ -42,6 +42,7 @@ def create_discovery(
     planning_policy=2,
     rotation_version=2,
     host="codex",
+    previous_travel=None,
 ):
     if platform not in {"youtube", "bilibili"}:
         raise ValueError("Unsupported discovery platform.")
@@ -118,6 +119,8 @@ def create_discovery(
             rotation_version=rotation_version,
             platform=platform,
         )
+        if previous_travel is not None:
+            state["exploration"]["previous_travel"] = previous_travel
     return store.create(platform, settings, state)
 
 
@@ -131,6 +134,7 @@ def page_context(source, task, receipt):
         "anchors": task.get("anchors", []),
         "creator_id": task.get("creator_id"),
         "receipt": receipt,
+        **({"initial_query": task.get("initial_query")} if source == "search" else {}),
         **{
             key: task[key]
             for key in (
@@ -140,6 +144,7 @@ def page_context(source, task, receipt):
                 "topic_ancestors",
                 "topic_depth",
                 "allocation_domain",
+                "seed_query",
             )
             if key in task
         },
@@ -177,7 +182,7 @@ def merge_page(run, items, source, task, receipt, cursor=None):
                 {
                     "id": creator,
                     "name": item["creator_name"],
-                    "seed_query": task.get("query"),
+                    "seed_query": task.get("initial_query") or task.get("query"),
                     "family_id": task.get("family_id"),
                     "domains": task.get("domains", []),
                     "observed_videos": [],
@@ -260,6 +265,11 @@ def make_shortlist(run):
 
 def _creator_tasks(run):
     state = run["state"]
+    originals = {
+        (task["family_id"], task["query"]): task["initial_query"]
+        for task in state["plan"]
+        if task.get("initial_query")
+    }
     by_family = {}
     for creator in state["creators"].values():
         if str(creator["id"]) in run["settings"].get("creator_rules", {}).get(
@@ -279,6 +289,10 @@ def _creator_tasks(run):
                         "family_id": creator.get("family_id"),
                         "domains": creator["domains"],
                         "query": creator["name"],
+                        "seed_query": originals.get(
+                            (creator.get("family_id"), creator.get("seed_query")),
+                            creator.get("seed_query"),
+                        ),
                         "cursor": None,
                         "page": 1,
                         **{
