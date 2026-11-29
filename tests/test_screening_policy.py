@@ -31,7 +31,20 @@ class ScreeningPolicyTests(unittest.TestCase):
                     "client_version": "fixture-client",
                     "candidates": initial,
                     "creators": {},
-                    "plan": [{"query": "math", "anchors": [["math"], ["algebra"]]}],
+                    "plan": [
+                        {
+                            "family_id": "math",
+                            "query": "math",
+                            "initial_query": "algebra tutorials",
+                            "anchors": [["math"], ["algebra"]],
+                        },
+                        {
+                            "family_id": "other",
+                            "query": "math",
+                            "initial_query": "number theory",
+                            "anchors": [["number theory"]],
+                        },
+                    ],
                     "pages": [
                         {
                             "source": "search",
@@ -73,6 +86,7 @@ class ScreeningPolicyTests(unittest.TestCase):
             for item in pool:
                 origin = item["origins"][-1]
                 self.assertEqual(origin["query"], "math")
+                self.assertEqual(origin["initial_query"], "algebra tutorials")
                 self.assertEqual(origin["domains"], ["mathematics"])
                 self.assertEqual(origin["anchor_hits"], 2)
                 self.assertEqual(origin["receipt"], {"request_id": 123})

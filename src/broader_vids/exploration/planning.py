@@ -140,6 +140,7 @@ def prepare_plan(
             5 - len(state["new_nodes"]),
             refine,
             policy_version=state["policy_version"],
+            previous_travel=state.get("previous_travel"),
             language_errors=[
                 a["reason"] for a in state["attempts"] if a.get("language_error")
             ],

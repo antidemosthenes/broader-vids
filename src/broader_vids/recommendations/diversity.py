@@ -9,9 +9,9 @@ from broader_vids.learning.topic_labels import readable_topics
 SECONDARY_SCHOOL = re.compile(r"高考|高中|\b(?:gaokao|high[- ]school)\b", re.IGNORECASE)
 
 
-def query_keys(item):
+def query_keys(item, *, origins=None):
     keys = set()
-    for origin in item.get("origins", []):
+    for origin in item.get("origins", []) if origins is None else origins:
         raw = origin.get("query")
         query = normalized(raw) if isinstance(raw, str) else ""
         if query:
@@ -37,7 +37,7 @@ def balanced_inspection(ordered, limit):
     return selected
 
 
-def signature(item, observation):
+def signature(item, observation, *, origins=None, destinations=()):
     topics = readable_topics(observation.get("topics") or {})
     labels = topics.get("specific", []) if topics.get("confidence") != "low" else []
     primary = labels[0] if labels and isinstance(labels[0], str) else ""
@@ -52,14 +52,19 @@ def signature(item, observation):
         if isinstance(value, str)
     )
     return {
-        "queries": query_keys(item),
+        "queries": query_keys(item, origins=origins),
+        "destinations": frozenset(destinations),
         "primary": primary,
         "formats": frozenset({"secondary_school"}) if curriculum else frozenset(),
     }
 
 
 def same_topic(first, second):
-    if first["queries"] & second["queries"] or first["formats"] & second["formats"]:
+    if (
+        first["queries"] & second["queries"]
+        or first["formats"] & second["formats"]
+        or first["destinations"] & second["destinations"]
+    ):
         return True
     a, b = first["primary"], second["primary"]
     if not a or not b:

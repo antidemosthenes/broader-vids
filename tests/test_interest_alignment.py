@@ -91,7 +91,12 @@ class InterestAlignmentTests(unittest.TestCase):
                     "rationale": "The assessed content supports this match.",
                 }
             )
-        return {"videos": output}
+        travel = [
+            {"canonical_id": video["canonical_id"], "travel_destinations": []}
+            for video in videos
+            if video.get("classify_travel")
+        ]
+        return {"videos": output, **({"destinations": travel} if travel else {})}
 
     def test_content_alignment_preserves_evidence_and_scoped_precedence(self):
         run = self.create_run(
@@ -241,7 +246,10 @@ class InterestAlignmentTests(unittest.TestCase):
                             ],
                         )
                     )
-                ]
+                ],
+                "destinations": [
+                    {"canonical_id": key, "travel_destinations": []} for key in keys
+                ],
             }, None
 
         self.prepare(run, runner)
@@ -317,6 +325,11 @@ class InterestAlignmentTests(unittest.TestCase):
                         },
                     ]
                 }
+            response["destinations"] = [
+                {"canonical_id": video["canonical_id"], "travel_destinations": []}
+                for video in pending
+                if video.get("classify_travel")
+            ]
             return response, None
 
         self.prepare(run, runner)
@@ -367,6 +380,243 @@ class InterestAlignmentTests(unittest.TestCase):
             "youtube:0000000004A",
             exhausted["state"]["interest_alignment"]["records"],
         )
+
+    def test_search_relevance_checks_original_intent_and_keeps_independent_sources(
+        self,
+    ):
+        from broader_vids.policy import Policy
+        from broader_vids.recommendations.ranking import (
+            CURRENT_RANKING_POLICY,
+            rank_slate,
+        )
+        from broader_vids.recommendations.relevance import verified_origins
+
+        run = self.create_run(
+            [
+                (1, '"Violent Crimes" from an Alternate Universe', "Music", ["crime"]),
+                (2, "Murder investigation", "Criminal investigation", ["crime"]),
+                (3, "Other cover of Violent Crimes", "Music", ["crime"]),
+                (4, "An unverified candidate", "Music", ["crime"]),
+            ]
+        )
+        items = run["state"]["shortlist"]
+        search = {
+            "source": "search",
+            "query": "violent crime",
+            "initial_query": "homicide investigation forensic evidence",
+            "topic_label": "Violent crime",
+            "domains": ["crime"],
+            "node_id": "crime-node",
+        }
+        for item in items:
+            item.update(origins=[search], engagement_score={"score": 60})
+        items[1]["origins"] = [
+            {
+                "source": "creator_archive",
+                "query": "A creator",
+                "seed_query": search["initial_query"],
+                "topic_label": search["topic_label"],
+                "node_id": "crime-node",
+            },
+            {"source": "search", "query": "road trips", "node_id": "travel-node"},
+        ]
+        items[2]["origins"].append({"source": "home"})
+        ids = [item["canonical_id"] for item in items]
+        calls = []
+
+        def runner(prompt, *_args):
+            data = json.loads(prompt.split("\n", 1)[1])
+            calls.append(data)
+            if len(calls) == 1:
+                self.assertEqual(
+                    data["videos"][0]["search_intents"],
+                    [["Violent crime", "homicide investigation forensic evidence"]],
+                )
+                self.assertEqual(
+                    data["videos"][1]["search_intents"][0],
+                    data["videos"][0]["search_intents"][0],
+                )
+            result = self.response_for(prompt)
+            result["search_relevance"] = [
+                {
+                    "canonical_id": video["canonical_id"],
+                    "search_matches": match,
+                }
+                for video in data["videos"]
+                if video.get("search_intents")
+                for match in [
+                    {ids[0]: [], ids[1]: [0], ids[2]: [], ids[3]: [99]}[
+                        video["canonical_id"]
+                    ]
+                ]
+            ]
+            if len(calls) == 1:
+                result["videos"][1]["matches"] = ["crime"]
+            return result, None
+
+        self.prepare(run, runner)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([v["canonical_id"] for v in calls[-1]["videos"]], [ids[3]])
+        records = aligned_items(run, items)
+        rejections = {}
+        ranked = rank_slate(
+            records,
+            run["state"]["evidence"],
+            run["settings"]["profile"],
+            Policy().weights,
+            ranking_policy_version=CURRENT_RANKING_POLICY,
+            relevance_rejections=rejections,
+        )
+        self.assertEqual(set(rejections), {ids[0], ids[3]})
+        self.assertEqual(rejections[ids[0]], "search_not_relevant")
+        self.assertEqual(rejections[ids[3]], "search_relevance_unverified")
+        self.assertEqual([r["canonical_id"] for r in ranked], [ids[1], ids[2]])
+        self.assertEqual([r["related"] for r in ranked], [True, False])
+        self.assertEqual(
+            [r["node_id"] for r in verified_origins(ranked[0])], ["crime-node"]
+        )
+        self.assertEqual(verified_origins(ranked[1]), [{"source": "home"}])
+        observation = dict(
+            run["state"]["evidence"][ids[2]], topics={"broad": ["Music"]}
+        )
+        features = capture(ranked[1], observation)
+        prior = {
+            "groups": {"topic_interest": {group_key("Violent crime"): {"mean": 0.99}}}
+        }
+        self.assertEqual(features["topics"], [])
+        self.assertEqual(
+            interest_prediction(features, 0.35, prior)["probability"], 0.35
+        )
+        before = fingerprint(
+            items[0], run["state"]["evidence"][ids[0]], run["settings"]
+        )
+        items[0]["origins"] = [{**search, "initial_query": "music production"}]
+        self.assertNotEqual(
+            before,
+            fingerprint(items[0], run["state"]["evidence"][ids[0]], run["settings"]),
+        )
+        self.assertNotIn("interest_alignment", aligned_items(run, [items[0]])[0])
+
+    def test_legacy_discovery_and_carryover_recover_their_own_search_intents(self):
+        from broader_vids.recommendations.relevance import (
+            restore_search_intents,
+            search_intents,
+        )
+
+        def discovery(original):
+            return self.store.create(
+                "youtube",
+                {"kind": "discovery"},
+                {
+                    "plan": [
+                        {
+                            "family_id": "crime-node",
+                            "query": "violent crime",
+                            "initial_query": original,
+                        }
+                    ],
+                    "creators": {
+                        "channel": {
+                            "family_id": "crime-node",
+                            "seed_query": "violent crime",
+                        }
+                    },
+                },
+            )
+
+        old = discovery("homicide forensic evidence")
+        new = discovery("robbery investigation")
+        receipt = {"request_id": self.store.begin_request(old, "fixture")}
+        item = candidate(1)
+        item["origins"] = [
+            {
+                "source": "search",
+                "family_id": "crime-node",
+                "query": "violent crime",
+                "topic_label": "Violent crime",
+            }
+        ]
+        carryover = candidate(2)
+        carryover.update(
+            carryover=True,
+            origins=[
+                {
+                    "source": "creator_archive",
+                    "family_id": "crime-node",
+                    "creator_id": "channel",
+                    "query": "Channel name",
+                    "topic_label": "Violent crime",
+                    "receipt": receipt,
+                }
+            ],
+        )
+        restore_search_intents(self.store, [item, carryover], new)
+        self.assertEqual(
+            search_intents(item), [("Violent crime", "robbery investigation")]
+        )
+        self.assertEqual(
+            search_intents(carryover), [("Violent crime", "homicide forensic evidence")]
+        )
+
+    def test_travel_alignment_classifies_the_previous_legacy_list_in_the_same_call(
+        self,
+    ):
+        from broader_vids.recommendations.relevance import recent_destinations
+
+        run = self.create_run(
+            [(1, "North Coast 500", "Landscape", ["travel"])],
+            overrides={
+                "previous_travel": [
+                    {
+                        "canonical_id": "youtube:0000000002A",
+                        "title": "冰岛环岛自驾",
+                        "topics": ["自驾", "公路风光"],
+                        "summary": "A self-drive itinerary around Iceland.",
+                    },
+                    {
+                        "canonical_id": "youtube:0000000003A",
+                        "travel_destinations": ["JP"],
+                    },
+                ]
+            },
+        )
+        key = run["state"]["shortlist"][0]["canonical_id"]
+
+        run["state"]["evidence"][key].update(
+            topics=None,
+            summary="A first-person record of driving around the Scottish Highlands.",
+        )
+
+        def runner(prompt, schema_path, *_args):
+            data = json.loads(prompt.split("\n", 1)[1])
+            prior = data["previous_travel"]
+            self.assertEqual(len(prior), 1)
+            self.assertTrue(data["videos"][0]["classify_travel"])
+            schema = json.loads(schema_path.read_text())
+            self.assertEqual(schema["properties"]["destinations"]["maxItems"], 2)
+            return {
+                **self.response_for(prompt),
+                "destinations": [
+                    {"canonical_id": key, "travel_destinations": ["GB"]},
+                    {
+                        "canonical_id": prior[0]["canonical_id"],
+                        "travel_destinations": ["IS"],
+                    },
+                ],
+            }, None
+
+        self.prepare(run, runner)
+        self.prepare(run, runner)
+        self.assertEqual(run["state"]["alignment_model_calls"], 1)
+        self.assertEqual(recent_destinations(run), {"IS", "JP"})
+        scored = aligned_items(run, run["state"]["shortlist"])[0]
+        self.assertEqual(scored["interest_alignment"]["travel_destinations"], ["GB"])
+        from broader_vids.recommendations.relevance import destination_codes
+
+        for invalid_code in ("UK", "AA", "ZZ"):
+            self.assertIsNone(
+                destination_codes({"travel_destinations": [invalid_code]})
+            )
 
     def test_cache_reuses_exact_fingerprint_and_invalidates_all_input_changes(self):
         changes = (
@@ -622,7 +872,10 @@ class InterestAlignmentTests(unittest.TestCase):
                 run = self.create_run(
                     [(1, "Art crime", "Art crime", ["crime"])],
                     platform="bilibili",
-                    overrides={"ranking_policy_version": 5},
+                    overrides={
+                        "ranking_policy_version": 5,
+                        "interest_alignment_version": 2,
+                    },
                 )
                 item = run["state"]["shortlist"][0]
                 item["engagement"].update(

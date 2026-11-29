@@ -104,6 +104,7 @@ class DurationRankingTests(unittest.TestCase):
         observation = {
             **quality("fixture"),
             "duration_seconds": 600,
+            "topics": {"broad": ["mathematics"]},
             "width": 360,
             "height": 640,
         }

@@ -506,7 +506,7 @@ class ParallelTests(unittest.TestCase):
         self.assertEqual(run["state"]["download_bytes"], 192 * 1024 * 1024)
 
     def test_model_reservations_prevent_parallel_overspending(self):
-        run, save = self.run_fixture(count=4, calls=1)
+        run, save = self.run_fixture(count=4, calls=2)
         invoked = []
 
         def worker(root, work, *args):
@@ -531,6 +531,7 @@ class ParallelTests(unittest.TestCase):
         self.assertEqual(len(invoked), 1)
         self.assertEqual(run["state"]["model_calls"], 1)
         self.assertEqual(run["state"]["assessment_index"], 1)
+        self.assertEqual(len(list(self.store.iter_runs(kind="evidence"))), 1)
 
     def test_both_platforms_run_concurrently_under_one_deadline(self):
         identifier = create_batch(

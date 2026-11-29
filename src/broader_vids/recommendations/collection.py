@@ -30,7 +30,10 @@ def refill_candidates(
     if not source_id:
         return False
     source = store.get(source_id)
-    plans = {task["query"]: task for task in source["state"].get("plan", [])}
+    plans = {
+        (task.get("family_id"), task["query"]): task
+        for task in source["state"].get("plan", [])
+    }
     tasks = state.get("refill_tasks")
     if tasks is None:
         tasks, seen = [], set()
@@ -42,14 +45,14 @@ def refill_candidates(
             ):
                 continue
             seen.add(page["query"])
+            plan = plans.get((page.get("family_id"), page["query"]), {})
             if run["platform"] == "youtube" and not page.get("continuation"):
                 continue
             tasks.append(
                 {
-                    **plans.get(page["query"], {}),
+                    **plan,
                     **page,
-                    "anchors": page.get("anchors")
-                    or plans.get(page["query"], {}).get("anchors", []),
+                    "anchors": page.get("anchors") or plan.get("anchors", []),
                     "page": 2,
                     "cursor": page.get("continuation"),
                     "done": False,
@@ -73,7 +76,9 @@ def refill_candidates(
     if task is None or len(state["candidate_pool"]) >= 4000:
         return False
     if not task.get("anchors"):
-        task["anchors"] = plans.get(task["query"], {}).get("anchors", [])
+        task["anchors"] = plans.get((task.get("family_id"), task["query"]), {}).get(
+            "anchors", []
+        )
     if remaining() <= 0:
         raise BudgetExhausted("Candidate collection time budget exhausted.")
     session_options = (

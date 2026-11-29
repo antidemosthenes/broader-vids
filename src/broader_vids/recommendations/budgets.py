@@ -2,11 +2,17 @@ from contextlib import ExitStack
 import json
 
 from broader_vids.preferences import platform_lock
+from broader_vids.recommendations.relevance import RELEVANCE_RANKING_POLICY
 from broader_vids.storage import utc_now
 
 
 DEFAULT_METADATA_REQUESTS = 320
 MAX_METADATA_REQUESTS = 1000
+
+
+def assessment_call_limit(settings):
+    reserved = settings.get("ranking_policy_version", 1) >= RELEVANCE_RANKING_POLICY
+    return max(0, settings["max_assessments"] - reserved)
 
 
 def request_budget(store, run):

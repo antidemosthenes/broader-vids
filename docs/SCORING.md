@@ -260,7 +260,15 @@ The value $h$ counts the creator in recent recommendation exposures.
 Randomness enters discovery rather than adding a random final-score bonus.
 This score component measures creator diversity.
 Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
-For each remaining candidate, count earlier picks that share a retrieval query, primary narrow topic, or secondary-school course format.
+Under ranking policy 6, a search candidate must match the intended subject of at least one source query.
+An independent Home result can enter through that source.
+The Familiar label compares assessed subjects with the frozen interests.
+Only relevant queries can contribute to the overlap check or record a recommendation for their branch.
+
+For each candidate, count earlier picks that share a verified query, primary narrow topic, secondary-school course format, or assessed travel destination.
+The engine first prefers countries or territories outside the previous published list on that platform.
+It relaxes this destination preference if it needs the remaining candidates to fill the list.
+A list without that destination ends its cooldown.
 Choose the lowest count first, then the highest full score.
 Primary labels match after normalization, including possessives and multiword phrase containment.
 Broad subject labels do not create a match.
@@ -281,7 +289,7 @@ Published historical lists retain their saved scores.
 Later runs use the current model.
 
 Provisional previews use the round's saved ranking policy and validated interest mappings.
-For policy 5, let $L$ be the final score after learned calibration.
+For policies 5 and 6, let $L$ be the final score after learned calibration.
 The published score is
 
 $$

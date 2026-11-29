@@ -45,6 +45,8 @@ def capture(item, observation=None):
             if origin.get("topic_label")
         }
     )
+    if item.get("content_topics_only"):
+        topics = []
     quality = observation.get("quality")
     duration = observation.get("duration_seconds", item.get("duration_seconds"))
     duration_fraction = (
