@@ -165,6 +165,7 @@ def collect_eligible_buffer(
     *,
     refill=refill_candidates,
     snapshot_collector=collect_snapshot,
+    runtime=None,
 ):
     if (
         run["settings"].get("screening_policy_version") != CURRENT_SCREENING_POLICY
@@ -183,4 +184,5 @@ def collect_eligible_buffer(
         save,
         refill=refill,
         snapshot_collector=snapshot_collector,
+        runtime=runtime,
     )

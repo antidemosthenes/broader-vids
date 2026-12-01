@@ -260,8 +260,10 @@ The value $h$ counts the creator in recent recommendation exposures.
 Randomness enters discovery rather than adding a random final-score bonus.
 This score component measures creator diversity.
 Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
-Under ranking policy 6, a search candidate must match the intended subject of at least one source query.
+Under ranking policy 7, a search candidate must match the main subject and purpose of at least one source query before admission.
+A close facet can match the subject. An incidental mention or shared category cannot establish relevance.
 An independent Home result can enter through that source.
+Ranking policy 6 checks search relevance after assessment.
 The Familiar label compares assessed subjects with the frozen interests.
 Only relevant queries can contribute to the overlap check or record a recommendation for their branch.
 
@@ -289,7 +291,7 @@ Published historical lists retain their saved scores.
 Later runs use the current model.
 
 Provisional previews use the round's saved ranking policy and validated interest mappings.
-For policies 5 and 6, let $L$ be the final score after learned calibration.
+For policies 5 through 7, let $L$ be the final score after learned calibration.
 The published score is
 
 $$

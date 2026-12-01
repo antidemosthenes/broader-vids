@@ -385,11 +385,11 @@ class InterestAlignmentTests(unittest.TestCase):
         self,
     ):
         from broader_vids.policy import Policy
-        from broader_vids.recommendations.ranking import (
-            CURRENT_RANKING_POLICY,
-            rank_slate,
+        from broader_vids.recommendations.ranking import rank_slate
+        from broader_vids.recommendations.relevance import (
+            RELEVANCE_RANKING_POLICY,
+            verified_origins,
         )
-        from broader_vids.recommendations.relevance import verified_origins
 
         run = self.create_run(
             [
@@ -464,7 +464,7 @@ class InterestAlignmentTests(unittest.TestCase):
             run["state"]["evidence"],
             run["settings"]["profile"],
             Policy().weights,
-            ranking_policy_version=CURRENT_RANKING_POLICY,
+            ranking_policy_version=RELEVANCE_RANKING_POLICY,
             relevance_rejections=rejections,
         )
         self.assertEqual(set(rejections), {ids[0], ids[3]})

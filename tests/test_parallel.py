@@ -1,7 +1,7 @@
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from broader_vids.evidence.media import EvidencePending
 from broader_vids.evidence.service import create_evidence
@@ -532,6 +532,39 @@ class ParallelTests(unittest.TestCase):
         self.assertEqual(run["state"]["model_calls"], 1)
         self.assertEqual(run["state"]["assessment_index"], 1)
         self.assertEqual(len(list(self.store.iter_runs(kind="evidence"))), 1)
+
+    def test_published_short_batch_reports_partial_and_skips_resume_work(self):
+        from broader_vids.recommendations.batch import batch_report
+
+        batch = create_batch(
+            self.store, assessment_model="fixture-model", reasoning_effort="low"
+        )
+
+        def finish(local, identifier, **kwargs):
+            run = local.get(identifier)
+            status = "completed" if run["platform"] == "youtube" else "partial"
+            run.update(status=status, reason="Published fixture.")
+            run["state"]["phase"] = "published"
+            local.save(run)
+            return run
+
+        actual = execute_batch(self.store, batch, runner=finish)
+        self.assertEqual(actual["status"], "partial")
+        self.assertNotIn("stop_cause", actual["state"])
+
+        actual.update(status="paused", reason="Legacy partial batch status.")
+        self.store.save(actual)
+        report, path = batch_report(self.store, batch)
+        self.assertEqual(report["status"], "partial")
+        digest = path.with_name("digest.md").read_text(encoding="utf-8")
+        self.assertIn("This platform published a partial result.", digest)
+        self.assertNotIn("Work remains", digest)
+        self.assertIsNone(report["stop_cause"])
+        resumed = Mock(side_effect=AssertionError("Published children cannot resume."))
+        self.assertEqual(
+            execute_batch(self.store, batch, runner=resumed)["status"], "partial"
+        )
+        resumed.assert_not_called()
 
     def test_both_platforms_run_concurrently_under_one_deadline(self):
         identifier = create_batch(

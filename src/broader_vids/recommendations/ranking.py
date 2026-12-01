@@ -9,6 +9,7 @@ from broader_vids.creators import excluded
 from broader_vids.recommendations.series import long_series
 from broader_vids.recommendations.relevance import (
     RELEVANCE_RANKING_POLICY,
+    SCREENING_RELEVANCE_POLICY,
     assessed_subjects,
     destination_codes,
     verified_origins,
@@ -19,8 +20,16 @@ from broader_vids.recommendations.screening import (
 )
 
 
-CURRENT_RANKING_POLICY = RELEVANCE_RANKING_POLICY
-SUPPORTED_RANKING_POLICIES = (1, 2, 3, 4, 5, CURRENT_RANKING_POLICY)
+CURRENT_RANKING_POLICY = SCREENING_RELEVANCE_POLICY
+SUPPORTED_RANKING_POLICIES = (
+    1,
+    2,
+    3,
+    4,
+    5,
+    RELEVANCE_RANKING_POLICY,
+    CURRENT_RANKING_POLICY,
+)
 
 
 def domains(item):
@@ -183,6 +192,7 @@ def rank_slate(
         20 if ranking_policy_version >= 3 else 10 if ranking_policy_version == 2 else 0
     )
     check_relevance = ranking_policy_version >= RELEVANCE_RANKING_POLICY
+    early = ranking_policy_version >= SCREENING_RELEVANCE_POLICY
     now, recent = now or datetime.now(timezone.utc), recent or Counter()
     pool = [
         dict(i)
@@ -202,7 +212,7 @@ def rank_slate(
         relevant = []
         for item in pool:
             key = item["canonical_id"]
-            origins = verified_origins(item)
+            origins = verified_origins(item, early=early)
             alignment = item.get("interest_alignment", {})
             if item.get("origins") and not origins:
                 if relevance_rejections is not None:

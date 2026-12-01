@@ -43,6 +43,7 @@ from broader_vids.recommendations.budgets import (
     DEFAULT_METADATA_REQUESTS,
     assessment_call_limit,
     collection_budget_message,
+    model_call_count,
 )
 from broader_vids.recommendations.ranking import (
     CURRENT_RANKING_POLICY,
@@ -357,9 +358,9 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
         status="completed" if complete else "partial",
         reason="Manual recommendations published with verified quality evidence."
         if complete
-        else "Provisional recommendations cover the assessed subset; remaining evidence/eligibility limitations are recorded."
+        else "Published a partial recommendation list from the eligible assessments."
         if state["selected"]
-        else "No eligible assessed videos; partial work is saved.",
+        else "The published result contains no eligible recommendations.",
     )
     if any(i["canonical_id"] not in short_ids for i in state["selected"]):
         raise ValueError("Selected item is outside the inspection list.")
@@ -431,12 +432,18 @@ def publish_recommendation(
     return store.get(identifier)
 
 
-def enrich_buffer(store, run, http, remaining, save):
+def enrich_buffer(store, run, http, remaining, save, runtime=None):
     _validate_current_round(run)
     from broader_vids.recommendations.collection import collect_eligible_buffer
 
     collect_eligible_buffer(
-        store, run, http, remaining, save, snapshot_collector=collect_snapshot
+        store,
+        run,
+        http,
+        remaining,
+        save,
+        snapshot_collector=collect_snapshot,
+        runtime=runtime,
     )
     pending_ids = {
         item["canonical_id"] for item in pending_videos(store, run["platform"])
@@ -458,7 +465,7 @@ def enrich_buffer(store, run, http, remaining, save):
         raise EvidencePending(
             f"Fewer than {limit} eligible screening entries remain; quality assessment has not started."
         )
-    if run["settings"].get("ranking_policy_version", 1) >= RELEVANCE_RANKING_POLICY:
+    if run["settings"].get("ranking_policy_version", 1) == RELEVANCE_RANKING_POLICY:
         restore_search_intents(store, state["shortlist"], state.get("discovery_run"))
     state["phase"] = "assess"
     save()
@@ -569,7 +576,8 @@ def execute_recommendation(
                             2,
                             max(
                                 0,
-                                assessment_call_limit(settings) - state["model_calls"],
+                                assessment_call_limit(settings)
+                                - model_call_count(state),
                             ),
                         ),
                         creator_rules=state.get("creator_rules"),
@@ -617,9 +625,7 @@ def execute_recommendation(
                         max_seconds=remaining(),
                         max_new_planning_calls=max(
                             0,
-                            assessment_call_limit(settings)
-                            - state["model_calls"]
-                            - state["planning_model_calls"],
+                            assessment_call_limit(settings) - model_call_count(state),
                         ),
                         **model_options,
                         usage_owner=run["id"],
@@ -667,7 +673,7 @@ def execute_recommendation(
             )
             http.cancelled = runtime.cancelled if runtime else None
             if state["phase"] == "enrich":
-                enrich_buffer(store, run, http, remaining, save)
+                enrich_buffer(store, run, http, remaining, save, runtime)
             if state["phase"] == "assess":
                 assessment_limit = assessment_call_limit(settings)
                 if prepare is prepare_evidence and assess is assess_evidence:
@@ -733,10 +739,7 @@ def execute_recommendation(
                         observation = cached_quality(store, previous)
                         if observation:
                             break
-                    if not observation and (
-                        state["model_calls"] + state.get("planning_model_calls", 0)
-                        >= assessment_limit
-                    ):
+                    if not observation and model_call_count(state) >= assessment_limit:
                         raise BudgetExhausted(
                             "Recommendation model-call budget exhausted; no automatic retry or score substitution."
                         )

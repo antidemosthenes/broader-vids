@@ -21,7 +21,7 @@ from broader_vids.evidence.preparation_worker import (
     record_preparation_receipt,
 )
 from broader_vids.http import BudgetExhausted
-from broader_vids.recommendations.budgets import assessment_call_limit
+from broader_vids.recommendations.budgets import assessment_call_limit, model_call_count
 from broader_vids.recommendations.originality import provenance, assessment_context
 from broader_vids.recommendations.quality import (
     cached_quality,
@@ -480,8 +480,7 @@ def assess_parallel(
                         break
                     calls_left = (
                         assessment_limit
-                        - state["model_calls"]
-                        - state.get("planning_model_calls", 0)
+                        - model_call_count(state)
                         - sum(w["model_reservation"] for w in futures.values())
                     )
                     bytes_left = (

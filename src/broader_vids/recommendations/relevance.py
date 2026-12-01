@@ -5,6 +5,7 @@ from broader_vids.learning.topic_labels import readable_topics
 
 
 RELEVANCE_RANKING_POLICY = 6
+SCREENING_RELEVANCE_POLICY = 7
 DESTINATION_CODES = frozenset(
     """
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ
@@ -51,11 +52,9 @@ def search_intents(item):
     )
 
 
-def verified_origins(item):
-    intents = search_intents(item)
-    matches = item.get("interest_alignment", {}).get("search_matches") or []
+def matched_origins(item, intents, matches):
     if not intents:
-        return item.get("origins", [])
+        return list(item.get("origins", []))
     verified = {
         intents[index]
         for index in matches
@@ -67,6 +66,15 @@ def verified_origins(item):
         for origin in item.get("origins", [])
         if origin_intent(origin) in verified
     ]
+
+
+def verified_origins(item, *, early=False):
+    if early and item.get("search_screened") is True:
+        return item.get("origins", [])
+    matches = (
+        [] if early else item.get("interest_alignment", {}).get("search_matches") or []
+    )
+    return matched_origins(item, search_intents(item), matches)
 
 
 def restore_search_intents(store, items, discovery_id):

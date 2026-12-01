@@ -88,7 +88,16 @@ def prepare_recommendation(store, args):
         raise ValueError(
             f"Continue batch {run['settings']['batch_id']} to preserve its shared budget."
         )
-    if resume and run["status"] == "completed":
+    terminal = resume and run["status"] in {"completed", "partial"}
+    if (
+        resume
+        and run["settings"].get("kind") == "recommendation_batch"
+        and not terminal
+    ):
+        from broader_vids.recommendations.batch import batch_published_status
+
+        terminal = batch_published_status(store, run) is not None
+    if terminal:
         if request_limit is not None:
             raise ValueError("The recommendation run is complete; start a new round.")
         return None

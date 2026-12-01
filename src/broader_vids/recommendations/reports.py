@@ -195,6 +195,8 @@ def recommendation_report(store, identifier):
     run = store.get(identifier)
     if run["settings"].get("kind") != "recommendation":
         raise ValueError("Not a recommendation run.")
+    from broader_vids.recommendations.budgets import model_call_count
+
     state = run["state"]
     return {
         "run_id": identifier,
@@ -212,9 +214,7 @@ def recommendation_report(store, identifier):
             for k, v in state.get("blacklist_sync", {}).items()
             if k != "account_id"
         },
-        "total_model_calls": state["model_calls"]
-        + state.get("planning_model_calls", 0)
-        + state.get("alignment_model_calls", 0),
+        "total_model_calls": model_call_count(state),
         "counts": {
             "fresh_buffer": len(state["buffer"]),
             "eligible_buffer": len(state["buffer"]),
@@ -241,7 +241,11 @@ def recommendation_report(store, identifier):
             "evidence_unavailable": sum(
                 v.get("status") == "unavailable" for v in state["evidence"].values()
             ),
-            "search_relevance_rejected": len(state.get("relevance_rejections", {})),
+            "search_relevance_rejected": len(state.get("relevance_rejections", {}))
+            + sum(
+                reason in {"search_not_relevant", "search_relevance_unverified"}
+                for reason in state.get("screening_rejections", {}).values()
+            ),
             "recommended": len(state["selected"]),
             "provisional_preview": len(state.get("preview", [])),
             "quality_cache_hits": len(state.get("cache_hit_ids", [])),
@@ -274,7 +278,14 @@ def write_recommendation_report(store, identifier):
         "Quality scores are estimates. Authorship is not independently verified.",
         "",
     ]
-    if report["status"] != "completed":
+    if report["status"] == "partial" and report["phase"] == "published":
+        lines.extend(
+            [
+                "This platform published a partial result. Start a new round to search for more videos.",
+                "",
+            ]
+        )
+    elif report["status"] != "completed":
         lines.extend([f"Work remains: {html.escape(report['reason'])}", ""])
     sync = report.get("blacklist_sync", {})
     if sync.get("status") == "failed":
@@ -294,7 +305,7 @@ def write_recommendation_report(store, identifier):
     if count := report["counts"]["search_relevance_rejected"]:
         lines.extend(
             [
-                f"Search relevance excluded {count} assessed candidates whose content did not verify their search topic.",
+                f"Search relevance excluded {count} candidates that did not have a supported match to their search topic.",
                 "",
             ]
         )
