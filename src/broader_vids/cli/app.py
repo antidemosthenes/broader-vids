@@ -453,6 +453,7 @@ def main(argv=None):
                     create_batch,
                     execute_batch,
                     batch_report,
+                    batch_published_status,
                 )
 
                 if args.command == "recommend":
@@ -481,7 +482,7 @@ def main(argv=None):
                     charge_elapsed(store, run_id, args.preflight_seconds)
                 restart_dashboard = args.command == "recommend" or (
                     args.command == "continue"
-                    and store.get(run_id)["status"] != "completed"
+                    and not batch_published_status(store, store.get(run_id))
                 )
                 if args.command != "report":
                     execute_batch(store, run_id, progress=show_progress)
@@ -513,7 +514,8 @@ def main(argv=None):
                 )
                 return (
                     0
-                    if report["status"] == "completed" or args.command == "report"
+                    if report["status"] in {"completed", "partial"}
+                    or args.command == "report"
                     else 2
                 )
             if args.command == "profile":

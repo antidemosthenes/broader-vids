@@ -15,6 +15,24 @@ def assessment_call_limit(settings):
     return max(0, settings["max_assessments"] - reserved)
 
 
+def model_call_count(state):
+    return sum(
+        state.get(key, 0)
+        for key in (
+            "model_calls",
+            "planning_model_calls",
+            "screening_model_calls",
+            "alignment_model_calls",
+        )
+    )
+
+
+def screening_call_limit(settings):
+    available = assessment_call_limit(settings)
+    target = settings["inspection_limit"]
+    return max(available - target, available // 4, min(3, available))
+
+
 def request_budget(store, run):
     used = store.request_count(run["id"])
     limit = run["settings"]["max_requests"]

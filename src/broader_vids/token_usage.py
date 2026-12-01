@@ -225,6 +225,7 @@ def _member_calls(store, run):
         calls.extend(uncertain)
     for stage, expected in (
         ("exploration", run["state"].get("planning_model_calls", 0)),
+        ("screening", run["state"].get("screening_model_calls", 0)),
         ("assessment", run["state"].get("model_calls", 0)),
     ):
         observed = sum(call["stage"] == stage for call in calls)

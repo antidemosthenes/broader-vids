@@ -1,5 +1,6 @@
 from collections import Counter
 import copy
+import json
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -7,18 +8,22 @@ from unittest.mock import Mock, patch
 from broader_vids.evidence.media import EvidencePending
 from broader_vids.http import BudgetExhausted, PublicHttp
 from broader_vids.preferences import set_profile
-from broader_vids.recommendations.budgets import increase_request_limit
+from broader_vids.recommendations.budgets import (
+    increase_request_limit,
+    screening_call_limit,
+)
 from broader_vids.recommendations.collection import (
     collect_eligible_buffer,
     refill_candidates,
 )
 from broader_vids.recommendations.collection_policy import collection_lane
-from broader_vids.recommendations.ranking import screen
+from broader_vids.recommendations.ranking import rank_slate, screen
 from broader_vids.recommendations.engagement import BilibiliVideoUnavailable
 from broader_vids.recommendations.reports import candidate_failures
 from broader_vids.recommendations.service import create_recommendation
 from broader_vids.storage import Store, utc_now
-from test_recommendations import candidate
+from broader_vids.token_usage import report as token_report
+from test_recommendations import candidate, quality
 
 
 def item(index, lane, likes=100, platform="youtube"):
@@ -112,6 +117,179 @@ class CollectionBatchTests(unittest.TestCase):
         shortlisted, _ = screen(state["buffer"], [], {}, self.profile)
         self.assertEqual(len(shortlisted), 35)
         self.assertEqual(len({v["canonical_id"] for v in shortlisted}), 35)
+
+    def test_relevance_refills_before_inspection_and_preserves_earlier_decisions(self):
+        familiar = [item(i + 1, "familiar") for i in range(71)]
+        exploratory = [item(200 + i, "exploratory") for i in range(29)]
+        scoped = [
+            (
+                "Showing off the UI of my self-made game",
+                "game design",
+                "indie game design choices",
+            ),
+            (
+                "Tbilisi walking tour",
+                "solo travel",
+                "Tbilisi solo travel local markets",
+            ),
+            (
+                "Violent Crimes song cover",
+                "violent crime",
+                "homicide investigation forensic evidence",
+            ),
+            (
+                "I rebuilt the stealth system after playtesting",
+                "game design",
+                "game design choices",
+            ),
+        ]
+        for candidate_item, (title, topic, query) in zip(familiar, scoped):
+            candidate_item.update(title=title, description="Fixture metadata")
+            candidate_item["origins"][0].update(
+                source="search", query=query, topic_label=topic, initial_query=None
+            )
+        exploratory[0]["origins"][0]["source"] = "home"
+        home_id = exploratory[0]["canonical_id"]
+        ad_id, song_id = (familiar[i]["canonical_id"] for i in (0, 2))
+        run = self.run_data(familiar + exploratory)
+        attempts, refill_lanes = [], []
+
+        def worker(prompt, schema, output, images, timeout):
+            instructions, raw = prompt.split("\n", 1)
+            self.assertIn(
+                "That alone does not make it about game design.", instructions
+            )
+            self.assertIn("even if it does not visit a market", instructions)
+            payload = json.loads(raw)
+            videos = payload["videos"]
+            attempts.append([v["title"] for v in videos])
+            if len(attempts) == 1:
+                videos = [v for v in videos if v["title"] != scoped[3][0]]
+            elif len(attempts) == 2:
+                raise EvidencePending(
+                    "Worker sign-in expired.", scope="run", category="authentication"
+                )
+            elif len(attempts) == 4:
+                self.assertEqual(
+                    list(payload["intents"].values()), [["Song covers", "music covers"]]
+                )
+            return {
+                "videos": [
+                    {
+                        "index": video["index"],
+                        "matches": video["intent_ids"]
+                        if len(attempts) == 4
+                        or video["title"] in (scoped[1][0], scoped[3][0])
+                        else [],
+                    }
+                    for video in videos
+                ]
+            }, {"input_tokens": 25, "output_tokens": 10, "cached_input_tokens": 0}
+
+        def refill(store, saved, remaining, save, *, lane):
+            refill_lanes.append(lane)
+            if refill_lanes.count(lane) > 1:
+                return False
+            pool = saved["state"]["candidate_pool"]
+            by_id = {value["canonical_id"]: value for value in pool}
+            promo = by_id[ad_id]["origins"][0]
+            by_id[ad_id]["origins"].append({**promo, "rank": 44})
+            by_id[home_id]["origins"].append(promo)
+            by_id[song_id]["origins"].append(
+                {
+                    **by_id[song_id]["origins"][0],
+                    "topic_label": "Song covers",
+                    "query": "music covers",
+                }
+            )
+            pool.append(item(400, "familiar"))
+            save()
+            return True
+
+        with patch(
+            "broader_vids.recommendations.relevance_screening.worker_runner",
+            return_value=worker,
+        ):
+            with self.assertRaisesRegex(EvidencePending, "Worker sign-in expired"):
+                self.collect(run, refill)
+            saved = self.store.get(run["id"])
+            self.assertFalse(saved["state"]["shortlist"])
+            self.assertEqual(
+                saved["state"]["collection"]["active"]["search_attempts"], 1
+            )
+            self.assertEqual(saved["state"]["screening_rejections"], {})
+            self.assertEqual(
+                len(saved["state"]["collection"]["active"]["search_decisions"]), 3
+            )
+            self.collect(saved, refill)
+
+        self.assertEqual(attempts[1:], [[scoped[3][0]]] * 2 + [[scoped[2][0]]])
+        state = saved["state"]
+        screened = {value["canonical_id"] for value in state["buffer"]}
+        self.assertEqual(len(screened), 100)
+        self.assertEqual(
+            state["collection"]["counts"], {"familiar": 71, "exploratory": 29}
+        )
+        self.assertNotIn(ad_id, screened)
+        self.assertIn(song_id, screened)
+        self.assertNotIn(song_id, state["screening_rejections"])
+        by_id = {value["canonical_id"]: value for value in state["buffer"]}
+        self.assertEqual([o["source"] for o in by_id[home_id]["origins"]], ["home"])
+        self.assertEqual(
+            [o["query"] for o in by_id[song_id]["origins"]], ["music covers"]
+        )
+        self.assertTrue(
+            {familiar[1]["canonical_id"], familiar[3]["canonical_id"]} <= screened
+        )
+        self.assertEqual(state["screening_model_calls"], 4)
+        self.assertEqual(len(set(self.fetched)), len(self.fetched))
+        shortlist, _ = screen(state["buffer"], [], {}, self.profile)
+        self.assertEqual(len(shortlist), 35)
+        self.assertTrue(all(entry["search_screened"] for entry in shortlist))
+        self.assertEqual(
+            len(
+                rank_slate(
+                    shortlist,
+                    {entry["canonical_id"]: quality("fixture") for entry in shortlist},
+                    self.profile,
+                    saved["settings"]["weights"],
+                    ranking_policy_version=saved["settings"]["ranking_policy_version"],
+                )
+            ),
+            10,
+        )
+        usage = token_report(self.store, run["id"])["report"]
+        screening = next(
+            stage for stage in usage["stages"] if stage["key"] == "screening"
+        )
+        self.assertEqual(screening["calls"], 4)
+        self.assertEqual(screening["total_tokens"], 105)
+        caps = [
+            screening_call_limit({**saved["settings"], "max_assessments": cap})
+            for cap in range(53)
+        ]
+        self.assertEqual(caps, sorted(caps))
+        self.assertEqual(caps[-1], 16)
+        self.assertEqual(
+            list((self.store.root / "recommendations" / run["id"]).glob("relevance-*")),
+            [],
+        )
+
+    def test_relevance_receives_the_selected_part_of_a_bilibili_archive(self):
+        from broader_vids.recommendations.relevance_screening import _video
+
+        value = item(1, "familiar", platform="bilibili")
+        value.update(part_index=2)
+        value["engagement"].update(
+            title="Two cities",
+            pages=[
+                {"page": 1, "part": "Yerevan walking tour"},
+                {"page": 2, "part": "Tbilisi walking tour"},
+            ],
+        )
+        video = _video(value, 0, [0])
+        self.assertEqual(video["title"], "Two cities")
+        self.assertEqual(video["part_title"], "Tbilisi walking tour")
 
     def test_unavailable_metadata_is_reported_and_replaced_in_the_same_lane(self):
         values = [item(i + 1, "familiar", platform="bilibili") for i in range(71)] + [

@@ -12,7 +12,9 @@ from broader_vids.storage import utc_now
 from broader_vids.token_usage import tracked_call
 from broader_vids.worker_context import worker_runner
 from broader_vids.recommendations.series import long_series
+from broader_vids.recommendations.budgets import model_call_count
 from broader_vids.recommendations.relevance import (
+    SCREENING_RELEVANCE_POLICY,
     destination_codes,
     previous_travel_inputs,
     search_intents,
@@ -281,7 +283,10 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
             and quality is not None
             and quality >= settings.get("quality_threshold", 60)
         )
-        intents = search_intents(item) if relevant_quality else []
+        late_search = (
+            settings.get("ranking_policy_version", 1) < SCREENING_RELEVANCE_POLICY
+        )
+        intents = search_intents(item) if relevant_quality and late_search else []
         is_travel = relevant_quality and "topics" in observation
         if observation.get("quality") is None or not (
             topics.get("specific")
@@ -372,11 +377,7 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
             raise BudgetExhausted(
                 "Interest alignment stopped; saved quality evidence is preserved."
             )
-        calls = (
-            state["model_calls"]
-            + state.get("planning_model_calls", 0)
-            + state.get("alignment_model_calls", 0)
-        )
+        calls = model_call_count(state)
         if calls >= settings["max_assessments"]:
             break
         course_ids = [

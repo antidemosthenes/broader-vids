@@ -171,10 +171,12 @@ flowchart TD
   E -- "Access, schema, or allowance failure" --> P
   E --> F{"Resolved duration and raw counts pass admission bounds?"}
   F -- "No: discard candidate" --> R
-  F -- Yes --> G["Keep unique eligible batch survivor"]
+  F -- Yes --> G["Keep candidate for the text-only relevance check"]
   G --> R
   R -- No --> D
-  R -- Yes --> H["Score batch survivors with 80% metadata score and 20% frozen learned interest; fill each group's missing slots"]
+  R -- Yes --> RS["Check topic and purpose against metadata before admission"]
+  RS -- "Allowance exhausted" --> P
+  RS --> H["Score relevant survivors with 80% metadata score and 20% frozen learned interest; fill each group's missing slots"]
   H --> I{"Eligible pool contains 71 familiar and 29 exploratory videos?"}
   I -- No --> C
   I -- Yes --> J["Recalculate the same screening score across the eligible pool; select 35 while balancing search-query coverage"]
@@ -235,6 +237,15 @@ Otherwise, it uses a broad-subject estimate when available.
 Unknown context receives a neutral value of 50.
 Screening uses verified video context and does not infer quality.
 Use depth only when the engine verifies the video level.
+Before admission to the 100-video pool, ranking policy 7 checks search relevance in text-only batches.
+The engine uses titles, descriptions, and tags from discovery and metadata checks.
+Require a main subject and purpose that match the intended topic or a close facet.
+Optional query details can improve the screening score through the existing anchor check.
+A game trailer can show an interface and gameplay. It qualifies for game design only if it explains design decisions or development.
+An independent Home result can qualify through Home.
+Reject unsupported search matches before admission and use later collection batches to fill the remaining slots.
+When source or resource limits prevent a full pool, pause before quality assessment.
+
 Screening policy 5 selects thirty-five videos while balancing search-query coverage.
 Screening policy 4 also balances query coverage across thirty-five inspection slots.
 At each slot, the engine favors queries with fewer selected videos, then the higher applicable screening score.
@@ -332,19 +343,17 @@ It retains the smaller evidence needed for later reuse.
 
 ## 5. Rank and review recommendations
 
-A complete run selects ten YouTube videos and ten Bilibili videos.
+A complete run selects ten videos per platform.
+When all requested platforms finish but a list is short, the run reports Partial.
+Use a new round to search for more videos. Continue resumes unfinished work.
 The ranking combines quality, interest, community response, recency, and creator diversity.
 Feedback can change the learned ranking.
 The [scoring document](SCORING.md) explains the formulas and limits.
 
 After quality assessment, the engine aligns assessed labels and summaries with saved interests.
 
-The same text-only batch checks each video against the search that found it.
-A search result needs a supported match to at least one search intent.
-For example, a song title with the words “Violent Crimes” does not match a search for a crime investigation.
-The check also applies to shortened queries and creator results from a search.
-An independent Home result can qualify on its own.
-The engine uses assessed content for the Familiar label and credits a search branch only for a relevant pick.
+The engine uses assessed content for the Familiar label.
+It credits a search branch only for a relevant pick.
 
 When it plans travel searches, the engine prefers destinations outside the previous published list for that platform.
 Selection also prefers other destinations when it can fill the list with them.
@@ -353,7 +362,8 @@ The engine compares topic overlap and full scores after applying that preference
 This text-only batch contains at most thirty-five candidates.
 It matches medium- or high-confidence canonical topics.
 The alignment uses assessed content, not query origin.
-Mapping policy 3 classifies the central subject and checks search relevance.
+Mapping policy 3 classifies the central subject.
+Under ranking policy 6, it also checks search relevance after assessment.
 A suspected or unresolved crime investigation can match crime without confirming any allegation.
 A brief incidental mention does not establish the video's central subject.
 Confidence describes topic relevance. The rationale retains uncertainty about allegations.
@@ -362,11 +372,11 @@ An interest edit does not trigger a full reassessment.
 
 If alignment fails, the engine retries three times after the initial call.
 It then uses exact saved-interest matches and reports the fallback.
-A search result with unverified relevance cannot reach the final list.
+Ranking policy 7 uses the search relevance decision from screening.
 
 The engine applies a duration deduction after the learned final score: 20 × clamp((300 − t) / 240, 0, 1).
 The deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds freeze ranking policy 6.
+New rounds freeze ranking policy 7.
 A continuation keeps its saved query plan and checks the latest published list again before selection.
 Verified portrait dimensions, where height exceeds width, add a five-point final-score deduction.
 The engine uses saved media dimensions and reports both deductions in Score details.

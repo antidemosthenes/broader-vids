@@ -97,6 +97,37 @@ def create_batch(
     return identifier
 
 
+def _published_status(statuses):
+    statuses = tuple(statuses)
+    if len(statuses) == 2 and all(
+        value in ("completed", "partial") for value in statuses
+    ):
+        return "partial" if "partial" in statuses else "completed"
+    return None
+
+
+def batch_published_status(store, run):
+    if run["status"] in {"completed", "partial"}:
+        return run["status"]
+    children = list(run["state"].get("children", {}).values())
+    if len(children) != 2:
+        return None
+    return _published_status(
+        row[0]
+        for row in store.db.execute(
+            "SELECT status FROM runs WHERE id IN (?,?)", children
+        )
+    )
+
+
+def _publication_reason(status):
+    return (
+        "Both ten-video lists completed."
+        if status == "completed"
+        else "Both platforms finished. At least one platform published a partial result."
+    )
+
+
 def execute_batch(store, identifier, runner=execute_recommendation, *, progress=None):
     _validate_current_batch(store, store.get(identifier))
     reconcile_current_reviews(store)
@@ -121,22 +152,23 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
                 raise ValueError(
                     "The batch does not own both platform checkpoints; start a new batch."
                 )
-        if run["status"] == "completed" or all(
-            child["status"] == "completed" for child in saved_children.values()
-        ):
-            if run["status"] != "completed":
+        published = _published_status(
+            child["status"] for child in saved_children.values()
+        )
+        if published:
+            if run["status"] != published:
                 run["state"].pop("stop_cause", None)
                 run["state"]["results"] = {
                     p: {
                         "run_id": child["id"],
-                        "status": "completed",
+                        "status": child["status"],
                         "reason": child["reason"],
                     }
                     for p, child in saved_children.items()
                 }
                 run.update(
-                    status="completed",
-                    reason="Both completed platform checkpoints were recovered without new work.",
+                    status=published,
+                    reason=_publication_reason(published),
                 )
             for child in children.values():
                 recovered.callback(
@@ -153,7 +185,11 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
             )
 
         def save():
-            if runtime is not None and runtime.stop_cause is not None:
+            if (
+                runtime is not None
+                and runtime.stop_cause is not None
+                and run["status"] not in {"completed", "partial"}
+            ):
                 cause = runtime.stop_cause
                 run["state"]["stop_cause"] = cause
                 name = {"youtube": "YouTube", "bilibili": "Bilibili"}[cause["platform"]]
@@ -277,14 +313,16 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
             run["state"].pop("active_attempt", None)
             save()
             raise interruption
-        complete = len(run["state"]["results"]) == 2 and all(
-            r["status"] == "completed" for r in run["state"]["results"].values()
+        published = _published_status(
+            r["status"] for r in run["state"]["results"].values()
         )
+        if published:
+            run["state"].pop("stop_cause", None)
         run.update(
-            status="completed" if complete else "paused",
-            reason="Both ten-video lists completed."
-            if complete
-            else "One or both lists remain checkpointed; no claim of twenty completed recommendations.",
+            status=published or "paused",
+            reason=_publication_reason(published)
+            if published
+            else "At least one platform has unfinished work.",
         )
         run["state"].pop("active_attempt", None)
         save()
@@ -295,23 +333,25 @@ def batch_report(store, identifier):
     run = store.get(identifier)
     root = store.root / "recommendations" / identifier
     root.mkdir(parents=True, exist_ok=True)
+    platforms = {
+        p: recommendation_report(store, child)
+        for p, child in run["state"]["children"].items()
+    }
+    published = _published_status(result["status"] for result in platforms.values())
     report = {
         "run_id": identifier,
-        "status": run["status"],
-        "reason": run["reason"],
-        "stop_cause": run["state"].get("stop_cause"),
+        "status": published or run["status"],
+        "reason": _publication_reason(published) if published else run["reason"],
+        "stop_cause": None if published else run["state"].get("stop_cause"),
         "elapsed_seconds": live_elapsed(run),
         "shared_max_seconds": report_limit(run["settings"]),
-        "platforms": {
-            p: recommendation_report(store, child)
-            for p, child in run["state"]["children"].items()
-        },
+        "platforms": platforms,
     }
     atomic_json(root / "report.json", report)
     for child in run["state"]["children"].values():
         write_recommendation_report(store, child)
     (root / "digest.md").write_text(
-        run["reason"]
+        report["reason"]
         + "\n\n"
         + "\n\n".join(
             (store.root / "recommendations" / child / "digest.md").read_text(

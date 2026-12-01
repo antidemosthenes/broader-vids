@@ -23,13 +23,19 @@ from broader_vids.recommendations.metadata import (
 from broader_vids.recommendations.ranking import fair_buffer
 from broader_vids.recommendations.screening import rejection_reason, screening_score
 from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
+from broader_vids.recommendations.relevance import (
+    SCREENING_RELEVANCE_POLICY,
+    origin_intent,
+)
 from broader_vids.recommendations.personalization import (
     blended_screening_score,
     compile_screening_learning,
 )
 
 
-def collect_batches(store, run, http, remaining, save, *, refill, snapshot_collector):
+def collect_batches(
+    store, run, http, remaining, save, *, refill, snapshot_collector, runtime=None
+):
     state, settings = run["state"], run["settings"]
     if settings.get("screening_policy_version") != CURRENT_SCREENING_POLICY:
         raise ValueError(
@@ -40,12 +46,18 @@ def collect_batches(store, run, http, remaining, save, *, refill, snapshot_colle
         raise ValueError(
             "The saved collection policy is unsupported; keep its original compatible runtime."
         )
+    early_relevance = (
+        settings.get("ranking_policy_version", 1) >= SCREENING_RELEVANCE_POLICY
+    )
     targets = policy["targets"]
     state.setdefault("candidate_pool", list(state["buffer"]))
     state.setdefault("pool_index", 0)
     state.setdefault("screening_rejections", {})
     collection = state.setdefault(
         "collection", {"seen": [], "batches_completed": 0, "history": []}
+    )
+    search_rejected = (
+        collection.setdefault("search_rejected_intents", {}) if early_relevance else {}
     )
     seen = set(collection["seen"])
     seen.update(item["canonical_id"] for item in state["buffer"])
@@ -65,8 +77,21 @@ def collect_batches(store, run, http, remaining, save, *, refill, snapshot_colle
     def queues():
         values = {lane: [] for lane in LANES}
         for item in state["candidate_pool"]:
-            if item["canonical_id"] not in seen:
-                values[collection_lane(item, settings["profile"])].append(item)
+            key = item["canonical_id"]
+            if key in seen:
+                checked = search_rejected.get(key)
+                if checked is None:
+                    continue
+                origins = [
+                    origin
+                    for origin in item.get("origins", [])
+                    if (intent := origin_intent(origin)) is None
+                    or list(intent) not in checked
+                ]
+                if not origins:
+                    continue
+                item = {**item, "origins": origins}
+            values[collection_lane(item, settings["profile"])].append(item)
         return values
 
     def reserve_batch():
@@ -124,6 +149,13 @@ def collect_batches(store, run, http, remaining, save, *, refill, snapshot_colle
             "eligible": [],
             "allocation": allocation,
         }
+        reconsidered = {
+            key: search_rejected.pop(key)
+            for item in selected
+            if (key := item["canonical_id"]) in search_rejected
+        }
+        if reconsidered:
+            active["previous_search_intents"] = reconsidered
         seen.update(item["canonical_id"] for item in selected)
         collection.update(seen=sorted(seen), active=active)
         save()
@@ -145,7 +177,16 @@ def collect_batches(store, run, http, remaining, save, *, refill, snapshot_colle
         return not row or not metadata_fresh(json.loads(row[0]), run["platform"])
 
     def finish_batch(active):
-        eligible = active["eligible"]
+        if early_relevance:
+            from broader_vids.recommendations.relevance_screening import (
+                screen_search_batch,
+            )
+
+            eligible = screen_search_batch(
+                store, run, active, remaining, save, runtime=runtime
+            )
+        else:
+            eligible = active["eligible"]
         rates = rate_scores([*state["buffer"], *eligible])
         missing = deficits()
         admitted = []
@@ -186,7 +227,8 @@ def collect_batches(store, run, http, remaining, save, *, refill, snapshot_colle
         )
         collection["history"] = collection["history"][-40:]
         collection.pop("active", None)
-        deficits()
+        if not any(deficits().values()):
+            collection.pop("search_rejected_intents", None)
         save()
 
     authenticated = settings["use_browser"] and run["platform"] == "bilibili"

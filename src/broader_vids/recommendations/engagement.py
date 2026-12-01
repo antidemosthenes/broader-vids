@@ -144,6 +144,9 @@ def parse_youtube(body, identifier):
         "favorites": None,
         "duration_seconds": integer(details.get("lengthSeconds")),
         "published_at": micro.get("publishDate"),
+        "description": details.get("shortDescription", "")[:1500]
+        if isinstance(details.get("shortDescription"), str)
+        else "",
         "tags": details.get("keywords", [])
         if isinstance(details.get("keywords"), list)
         and all(isinstance(tag, str) for tag in details["keywords"])

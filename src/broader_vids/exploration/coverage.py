@@ -301,14 +301,15 @@ def record_recommendations(store, run):
     known = nodes(store)
     from broader_vids.recommendations.relevance import (
         RELEVANCE_RANKING_POLICY,
+        SCREENING_RELEVANCE_POLICY,
         verified_origins,
     )
 
+    ranking_policy = run["settings"].get("ranking_policy_version", 1)
     for item in run["state"].get("selected", []):
         origins = (
-            verified_origins(item)
-            if run["settings"].get("ranking_policy_version", 1)
-            >= RELEVANCE_RANKING_POLICY
+            verified_origins(item, early=ranking_policy >= SCREENING_RELEVANCE_POLICY)
+            if ranking_policy >= RELEVANCE_RANKING_POLICY
             else item.get("origins", [])
         )
         for origin in origins:

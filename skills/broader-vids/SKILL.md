@@ -115,8 +115,10 @@ Require at least 100 views, three likes, and a like/view ratio of at least 1%.
 Bilibili additionally requires coin/view at least 0.1% and favorite/view at least 0.2%.
 Missing required metrics fail screening.
 Use the saved screening policy. New rounds balance search-query coverage across thirty-five inspection slots before content quality assessment.
-Final selection requires search results to match the assessed subject of at least one source query.
-Independent Home results can enter through that source.
+Ranking policy 7 checks search relevance before admission to the 100-video pool.
+Admit search results whose main subject and purpose match at least one search intent.
+An independent Home result can qualify through Home.
+Respect the saved policy when continuing an older round.
 For travel, prefer destinations outside the previous published list for the same platform.
 Use the saved topic diversity result and the full calibrated score.
 If the assessed pool needs repeat topics to fill the list, disclose the saved diversity relaxation.
@@ -124,9 +126,9 @@ Pending entries compete under the same rules without reserved slots or a queue c
 Stop collection at the saved time, request and candidate limits.
 Report fewer than 100 eligible entries as incomplete without starting quality assessment.
 A complete final list contains ten videos per platform.
-Report a partial result as partial.
+Report a finished short list as Partial. Continue only when the report shows unfinished work.
 Show all requested platform lists before the final candidate-failure summary.
-Report the count of assessed candidates excluded by search relevance when `counts.search_relevance_rejected` is positive.
+Report the count of candidates excluded by search relevance when `counts.search_relevance_rejected` is positive.
 Report any `course_series_warnings` after the lists.
 These warnings mean recorded-course classification was uncertain, so the course-series deduction was zero.
 Use each report's `candidate_failures` to identify skipped videos and downloads recovered by retries.
