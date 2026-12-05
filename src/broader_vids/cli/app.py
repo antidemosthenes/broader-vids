@@ -494,6 +494,8 @@ def main(argv=None):
                         "status": report["status"],
                         "reason": report["reason"],
                         "elapsed_seconds": report["elapsed_seconds"],
+                        "shared_remaining_seconds": report["shared_remaining_seconds"],
+                        "stop_cause": report["stop_cause"],
                         "report_path": str(path),
                         "digest_path": str(
                             store.root / "recommendations" / run_id / "digest.md"
@@ -504,6 +506,7 @@ def main(argv=None):
                                 "status": r["status"],
                                 "reason": r["reason"],
                                 "first_failure": r.get("first_failure"),
+                                "remaining_allowances": r["remaining_allowances"],
                                 "counts": r["counts"],
                                 "blacklist_sync": r.get("blacklist_sync", {}),
                             }
@@ -621,6 +624,7 @@ def main(argv=None):
                         "reason": report["reason"],
                         "counts": report["counts"],
                         "request_budget": report["request_budget"],
+                        "remaining_allowances": report["remaining_allowances"],
                         "first_failure": report.get("first_failure"),
                         "digest_path": str(
                             store.root / "recommendations" / run_id / "digest.md"

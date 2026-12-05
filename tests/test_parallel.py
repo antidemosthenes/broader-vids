@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import tempfile
 import threading
 import unittest
@@ -327,6 +328,8 @@ class ParallelTests(unittest.TestCase):
         )
 
     def test_interrupted_reservations_are_reconciled_once_on_resume(self):
+        from broader_vids.recommendations.reports import recommendation_report
+
         run, save = self.run_fixture(count=1)
         item = run["state"]["shortlist"][0]
         identifier = create_evidence(
@@ -348,8 +351,16 @@ class ParallelTests(unittest.TestCase):
                 "evidence_run": identifier,
                 "base_calls": 0,
                 "base_bytes": 0,
+                "model_reservation": 1,
+                "bytes": 123,
             }
         }
+        save()
+        remaining = recommendation_report(self.store, run["id"])["remaining_allowances"]
+        self.assertEqual(
+            remaining["model_calls"], run["settings"]["max_assessments"] - 1
+        )
+        self.assertEqual(remaining["media_bytes"], run["settings"]["max_bytes"] - 123)
         for _ in range(2):
             assess_parallel(
                 self.store,
@@ -565,6 +576,164 @@ class ParallelTests(unittest.TestCase):
             execute_batch(self.store, batch, runner=resumed)["status"], "partial"
         )
         resumed.assert_not_called()
+
+    def test_cold_batch_waits_for_and_reuses_one_preference_model_fit(self):
+        from broader_vids.learning.service import LEARNING_LOCK, train
+        from broader_vids.recommendations.batch import batch_report
+
+        identifier = create_batch(
+            self.store, assessment_model="fixture-model", reasoning_effort="low"
+        )
+        contention = threading.Event()
+        discovery_barrier = threading.Barrier(2)
+        lock = self.store.root / f"{LEARNING_LOCK}.lock"
+        original_slot = Runtime.slot
+        arrivals_lock = threading.Lock()
+        arrivals = 0
+
+        @contextmanager
+        def observe_contention(runtime, semaphore, *args):
+            nonlocal arrivals
+            if semaphore is runtime.learning:
+                with arrivals_lock:
+                    arrivals += 1
+                    if arrivals == 2:
+                        contention.set()
+            with original_slot(runtime, semaphore, *args):
+                yield
+
+        def fit(data):
+            self.assertTrue(contention.wait(5))
+            return train(data)
+
+        def stop_at_discovery(*args, **kwargs):
+            discovery_barrier.wait(5)
+            raise EvidencePending("Fixture paused before external discovery.")
+
+        with (
+            patch.object(Runtime, "slot", observe_contention),
+            patch("broader_vids.learning.service.train", side_effect=fit) as training,
+            patch(
+                "broader_vids.recommendations.service.create_discovery",
+                side_effect=stop_at_discovery,
+            ) as discovery,
+        ):
+            batch = execute_batch(self.store, identifier)
+
+        training.assert_called_once()
+        self.assertEqual(discovery.call_count, 2)
+        self.assertFalse(lock.exists())
+        children = [
+            self.store.get(child) for child in batch["state"]["children"].values()
+        ]
+        self.assertEqual(
+            children[0]["state"]["learning_snapshot"],
+            children[1]["state"]["learning_snapshot"],
+        )
+        self.assertTrue(children[0]["state"]["learning_snapshot"]["id"])
+        report, path = batch_report(self.store, identifier)
+        self.assertEqual(report["status"], "paused")
+        for platform in report["platforms"].values():
+            self.assertEqual(
+                platform["remaining_allowances"],
+                {
+                    "requests": 320,
+                    "model_calls": 52,
+                    "media_bytes": 2**30,
+                    "time_seconds": None,
+                },
+            )
+        self.assertIn(
+            "320 metadata requests",
+            path.with_name("digest.md").read_text(encoding="utf-8"),
+        )
+
+    def test_cancel_before_discovery_keeps_checkpoint_unstarted(self):
+        from broader_vids.recommendations.learning_snapshot import freeze_learning
+        from broader_vids.recommendations.service import execute_recommendation
+
+        for platform in ("bilibili", "youtube"):
+            with self.subTest(platform=platform):
+                identifier = create_recommendation(
+                    self.store,
+                    platform,
+                    assessment_model="fixture-model",
+                    reasoning_effort="low",
+                )
+                runtime = Runtime()
+
+                def finish_fit(store, run):
+                    freeze_learning(store, run)
+                    runtime.cancelled.set()
+
+                with (
+                    patch(
+                        "broader_vids.recommendations.service.freeze_learning",
+                        side_effect=finish_fit,
+                    ),
+                    patch("broader_vids.blacklist.sync_blacklist") as sync,
+                    patch(
+                        "broader_vids.recommendations.service.create_discovery"
+                    ) as discovery,
+                ):
+                    result = execute_recommendation(
+                        self.store, identifier, runtime=runtime
+                    )
+                sync.assert_not_called()
+                discovery.assert_not_called()
+                self.assertEqual(result["status"], "paused")
+                self.assertEqual(
+                    result["state"]["first_failure"]["category"], "cancelled"
+                )
+                self.assertEqual(result["state"]["first_failure"]["scope"], "run")
+                self.assertIsNone(result["state"]["discovery_run"])
+
+    def test_allowance_counts_discovery_attempts_before_parent_checkpoint(self):
+        from broader_vids.discovery.service import create_discovery
+        from broader_vids.recommendations.reports import recommendation_report
+
+        options = {"assessment_model": "fixture-model", "reasoning_effort": "low"}
+        source = self.store.get(create_discovery(self.store, "youtube", **options))
+        attempts = source["state"]["exploration"]["attempts"]
+        attempts.append({"status": "completed"})
+        self.store.save(source)
+        identifier = create_recommendation(
+            self.store, "youtube", discovery_run=source["id"], **options
+        )
+        run = self.store.get(identifier)
+        attempts.append({"status": "started"})
+        self.store.save(source)
+        for persisted, expected in ((0, 1), (1, 1), (2, 2)):
+            run["state"]["planning_model_calls"] = persisted
+            self.store.save(run)
+            report = recommendation_report(self.store, identifier)
+            self.assertEqual(report["planning_model_calls"], expected)
+            self.assertEqual(report["total_model_calls"], expected)
+            self.assertEqual(
+                report["remaining_allowances"]["model_calls"], 52 - expected
+            )
+
+    def test_paused_batch_reports_allowances_before_platform_workers_start(self):
+        from broader_vids.preflight import charge_elapsed
+        from broader_vids.recommendations.batch import batch_report
+
+        identifier = create_batch(
+            self.store,
+            max_seconds=90,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+        charge_elapsed(self.store, identifier, 90)
+        runner = Mock(side_effect=AssertionError("The batch deadline has passed."))
+        self.assertEqual(
+            execute_batch(self.store, identifier, runner=runner)["status"], "paused"
+        )
+        runner.assert_not_called()
+        report, path = batch_report(self.store, identifier)
+        self.assertEqual(report["shared_remaining_seconds"], 0)
+        digest = path.with_name("digest.md").read_text(encoding="utf-8")
+        self.assertIn("0.0 seconds remain in the shared time allowance", digest)
+        self.assertEqual(digest.count("320 metadata requests"), 2)
 
     def test_both_platforms_run_concurrently_under_one_deadline(self):
         identifier = create_batch(

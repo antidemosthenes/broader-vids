@@ -11,7 +11,7 @@ from broader_vids.time_budget import (
     report_limit,
 )
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import copy
 import json
 import time
@@ -62,6 +62,7 @@ from broader_vids.learning.feedback import (
     reconcile_current_reviews,
 )
 from broader_vids.learning.alignment import ALIGNMENT_VERSION, mapping_policy
+from broader_vids.learning.inference import work_scope
 from broader_vids.recommendations.learning_snapshot import (
     freeze_learning,
     round_learning,
@@ -207,7 +208,6 @@ def create_recommendation(
 def _publish(
     store, run, remaining=None, *, alignment_runner=None, runtime=None, save=None
 ):
-    from broader_vids.learning.inference import work_scope
     from broader_vids.learning.alignment import prepare_alignment
 
     if remaining is None:
@@ -517,6 +517,19 @@ def execute_recommendation(
                 (max_seconds - elapsed) if max_seconds is not None else float("inf"),
             )
 
+        def require_time(message):
+            seconds = remaining()
+            if runtime is not None and runtime.cancelled.is_set():
+                raise EvidencePending(
+                    "Recommendation stopped after cancellation of the combined round.",
+                    retryable=True,
+                    scope="run",
+                    category="cancelled",
+                )
+            if seconds <= 0:
+                raise BudgetExhausted(message)
+            return seconds
+
         last_progress = [0]
         phase_clock = [state["phase"], started]
 
@@ -556,22 +569,40 @@ def execute_recommendation(
                 raise ValueError(
                     "The profile changed; start a new run to use the current interests."
                 )
-            if remaining() <= 0:
-                raise BudgetExhausted(
-                    "Recommendation time budget exhausted; no automatic budget reset."
-                )
-            freeze_learning(store, run)
+            model_slot = (
+                runtime.slot(runtime.learning, remaining, runtime.cancelled)
+                if runtime is not None and not state.get("learning_snapshot")
+                else nullcontext()
+            )
+            with (
+                work_scope(
+                    lambda: require_time(
+                        "Recommendation time budget exhausted while preparing the preference model."
+                    )
+                ),
+                model_slot,
+            ):
+                freeze_learning(store, run)
             if state["phase"] == "discovery":
-                initialize_round(store, run, remaining)
+                initialize_round(
+                    store,
+                    run,
+                    lambda: require_time(
+                        "Recommendation time budget exhausted before syncing the Bilibili blacklist."
+                    ),
+                )
                 pending = pending_videos(store, run["platform"])
 
                 state["pending_at_start"] = [i["canonical_id"] for i in pending]
                 if not state["discovery_run"]:
+                    seconds = require_time(
+                        "Recommendation time budget exhausted before starting discovery."
+                    )
                     state["discovery_run"] = create_discovery(
                         store,
                         run["platform"],
                         max_requests=min(60, settings["max_requests"]),
-                        max_seconds=min(600, remaining()),
+                        max_seconds=min(600, seconds),
                         max_planning_calls=min(
                             2,
                             max(
@@ -598,10 +629,9 @@ def execute_recommendation(
                     - settings.get("discovery_initial_planning_calls", 0),
                 )
                 if source["state"]["phase"] != "finished":
-                    if remaining() <= 0:
-                        raise BudgetExhausted(
-                            "Recommendation time budget exhausted during discovery."
-                        )
+                    seconds = require_time(
+                        "Recommendation time budget exhausted during discovery."
+                    )
                     model_options = {}
                     if runtime is not None:
                         runner = worker_runner(settings, cancelled=runtime.cancelled)
@@ -622,7 +652,7 @@ def execute_recommendation(
                     execute_discovery(
                         store,
                         source["id"],
-                        max_seconds=remaining(),
+                        max_seconds=seconds,
                         max_new_planning_calls=max(
                             0,
                             assessment_call_limit(settings) - model_call_count(state),
@@ -922,6 +952,8 @@ def execute_recommendation(
                     collection_budget_message(store, run), resource="http_requests"
                 )
             failure = failure_details(error, state["phase"])
+            if failure["stage"] == "discovery" and failure["category"] == "cancelled":
+                failure["scope"] = "run"
             state.setdefault("first_failure", failure)
             run.update(status="paused", reason=str(error))
             save()
