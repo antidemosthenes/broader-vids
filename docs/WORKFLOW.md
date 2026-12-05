@@ -237,9 +237,13 @@ Otherwise, it uses a broad-subject estimate when available.
 Unknown context receives a neutral value of 50.
 Screening uses verified video context and does not infer quality.
 Use depth only when the engine verifies the video level.
-Before admission to the 100-video pool, ranking policy 7 checks search relevance in text-only batches.
+Before admission to the 100-video pool, ranking policies 7 and 8 check search relevance in text-only batches.
 The engine uses titles, descriptions, and tags from discovery and metadata checks.
+Policy 8 checks the selected topic and the query that produced the result.
+For a creator result, it uses the topic query that found the creator.
 Require a main subject and purpose that match the intended topic or a close facet.
+A general linear algebra lecture can match the fallback query for linear algebra.
+The engine retains the original query in the discovery record.
 Optional query details can improve the screening score through the existing anchor check.
 A game trailer can show an interface and gameplay. It qualifies for game design only if it explains design decisions or development.
 An independent Home result can qualify through Home.
@@ -372,11 +376,11 @@ An interest edit does not trigger a full reassessment.
 
 If alignment fails, the engine retries three times after the initial call.
 It then uses exact saved-interest matches and reports the fallback.
-Ranking policy 7 uses the search relevance decision from screening.
+Ranking policies 7 and 8 use the search relevance decision from screening.
 
 The engine applies a duration deduction after the learned final score: 20 × clamp((300 − t) / 240, 0, 1).
 The deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds freeze ranking policy 7.
+New rounds freeze ranking policy 8.
 A continuation keeps its saved query plan and checks the latest published list again before selection.
 Verified portrait dimensions, where height exceeds width, add a five-point final-score deduction.
 The engine uses saved media dimensions and reports both deductions in Score details.

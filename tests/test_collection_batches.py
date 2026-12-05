@@ -9,6 +9,7 @@ from broader_vids.evidence.media import EvidencePending
 from broader_vids.http import BudgetExhausted, PublicHttp
 from broader_vids.preferences import set_profile
 from broader_vids.recommendations.budgets import (
+    collection_budget_message,
     increase_request_limit,
     screening_call_limit,
 )
@@ -274,6 +275,101 @@ class CollectionBatchTests(unittest.TestCase):
             list((self.store.root / "recommendations" / run["id"]).glob("relevance-*")),
             [],
         )
+
+    def test_fallback_intent_keeps_the_topic_and_uses_the_query_that_ran(self):
+        from broader_vids.recommendations.relevance import SCREENING_RELEVANCE_POLICY
+        from broader_vids.recommendations.relevance_screening import screen_search_batch
+
+        topic, detailed, fallback = (
+            "Linear algebra",
+            "线性代数 奇异值分解 图像压缩",
+            "线性代数",
+        )
+        lecture, creator_video, unrelated = [
+            item(i, "familiar", platform="bilibili") for i in range(1, 4)
+        ]
+        lecture["title"] = "线性代数第一讲：向量"
+        creator_video["title"] = "线性代数：向量空间"
+        unrelated["title"] = "歌曲《线性代数》翻唱"
+        for value in (lecture, unrelated):
+            value["origins"][0].update(
+                source="search",
+                topic_label=topic,
+                initial_query=detailed,
+                query=fallback,
+            )
+        creator_video["origins"][0].update(
+            source="creator_search",
+            topic_label=topic,
+            query="课程频道",
+            seed_query=detailed,
+            seed_search_query=fallback,
+        )
+        lecture["origins"].append(
+            {
+                "source": "search",
+                "topic_label": "Image compression",
+                "query": "图像压缩",
+                "initial_query": None,
+            }
+        )
+        source = [lecture, creator_video, unrelated]
+        run = self.run_data(source, platform="bilibili")
+        for policy, expected_query in (
+            (run["settings"]["ranking_policy_version"], fallback),
+            (SCREENING_RELEVANCE_POLICY, detailed),
+        ):
+            with self.subTest(policy=policy):
+                run["settings"]["ranking_policy_version"] = policy
+                active = {"eligible": copy.deepcopy(source)}
+                run["state"].update(
+                    screening_rejections={}, collection={"search_rejected_intents": {}}
+                )
+
+                def worker(prompt, *_):
+                    guidance, raw = prompt.split("\n", 1)
+                    payload = json.loads(raw)
+                    intents = payload["intents"]
+                    self.assertCountEqual(
+                        intents.values(),
+                        [[topic, expected_query], ["Image compression", "图像压缩"]],
+                    )
+                    if expected_query == fallback:
+                        self.assertIn(
+                            "A general linear algebra lecture can match", guidance
+                        )
+                    return {
+                        "videos": [
+                            {
+                                "index": video["index"],
+                                "matches": [
+                                    key
+                                    for key in video["intent_ids"]
+                                    if intents[str(key)] == [topic, fallback]
+                                    and video["index"] != 2
+                                ],
+                            }
+                            for video in payload["videos"]
+                        ]
+                    }, None
+
+                admitted = screen_search_batch(
+                    self.store, run, active, lambda: 100, lambda: None, runner=worker
+                )
+                if expected_query == fallback:
+                    self.assertEqual(
+                        [video["canonical_id"] for video in admitted],
+                        [lecture["canonical_id"], creator_video["canonical_id"]],
+                    )
+                    self.assertEqual(admitted[0]["origins"], [lecture["origins"][0]])
+                else:
+                    self.assertEqual(admitted, [])
+                self.assertEqual(
+                    run["state"]["collection"]["search_rejected_intents"][
+                        unrelated["canonical_id"]
+                    ],
+                    [[topic, expected_query]],
+                )
 
     def test_relevance_receives_the_selected_part_of_a_bilibili_archive(self):
         from broader_vids.recommendations.relevance_screening import _video
@@ -556,7 +652,19 @@ class CollectionBatchTests(unittest.TestCase):
             run["state"]["collection"]["counts"], {"familiar": 71, "exploratory": 20}
         )
         self.assertEqual(run["state"]["collection"]["active"]["index"], 20)
+        self.assertIn(
+            "In the unfinished batch, 20 passed metadata checks. "
+            "Admission to the pool is pending.",
+            collection_budget_message(self.store, run),
+        )
         self.assertEqual(run["state"]["shortlist"], [])
+        max_limit_run = {**run, "settings": {**run["settings"], "max_requests": 1000}}
+        with patch.object(self.store, "request_count", return_value=1000):
+            at_maximum = collection_budget_message(self.store, max_limit_run)
+        self.assertIn(
+            "The round reached the maximum metadata request limit.", at_maximum
+        )
+        self.assertNotIn("Increase --max-requests", at_maximum)
         increase_request_limit(self.store, run["id"], 500)
         resumed = self.store.get(run["id"])
         self.collect(

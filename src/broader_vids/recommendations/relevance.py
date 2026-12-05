@@ -6,6 +6,7 @@ from broader_vids.learning.topic_labels import readable_topics
 
 RELEVANCE_RANKING_POLICY = 6
 SCREENING_RELEVANCE_POLICY = 7
+EXECUTED_QUERY_POLICY = 8
 DESTINATION_CODES = frozenset(
     """
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ
@@ -24,12 +25,16 @@ DESTINATION_CODES = frozenset(
 )
 
 
-def origin_intent(origin):
+def origin_intent(origin, *, use_executed_query=False):
     source = origin.get("source")
     if source == "search":
-        query = origin.get("initial_query") or origin.get("query")
+        query = origin.get("query")
+        if not use_executed_query or not query:
+            query = origin.get("initial_query") or query
     elif source in ("creator_archive", "creator_search"):
         query = origin.get("seed_query")
+        if use_executed_query:
+            query = origin.get("seed_search_query") or query
     else:
         return None
     topic = (
@@ -42,17 +47,16 @@ def origin_intent(origin):
     return (topic[:200], (query or "")[:200])
 
 
-def search_intents(item):
-    return list(
-        dict.fromkeys(
-            intent
-            for origin in item.get("origins", [])
-            if (intent := origin_intent(origin)) is not None
-        )
+def search_intents(item, *, use_executed_query=False):
+    intents = dict.fromkeys(
+        origin_intent(origin, use_executed_query=use_executed_query)
+        for origin in item.get("origins", [])
     )
+    intents.pop(None, None)
+    return list(intents)
 
 
-def matched_origins(item, intents, matches):
+def matched_origins(item, intents, matches, *, use_executed_query=False):
     if not intents:
         return list(item.get("origins", []))
     verified = {
@@ -64,7 +68,7 @@ def matched_origins(item, intents, matches):
     return [
         origin
         for origin in item.get("origins", [])
-        if origin_intent(origin) in verified
+        if origin_intent(origin, use_executed_query=use_executed_query) in verified
     ]
 
 
@@ -77,15 +81,22 @@ def verified_origins(item, *, early=False):
     return matched_origins(item, search_intents(item), matches)
 
 
-def restore_search_intents(store, items, discovery_id):
+def restore_search_intents(
+    store, items, discovery_id=None, *, use_executed_query=False
+):
+    seed_field = "seed_search_query" if use_executed_query else "seed_query"
     stale = [
         (item, origin)
         for item in items
         for origin in item.get("origins", [])
-        if (origin.get("source") == "search" and "initial_query" not in origin)
+        if (
+            not use_executed_query
+            and origin.get("source") == "search"
+            and "initial_query" not in origin
+        )
         or (
             origin.get("source") in ("creator_archive", "creator_search")
-            and "seed_query" not in origin
+            and seed_field not in origin
             and origin.get("family_id")
         )
     ]
@@ -115,7 +126,7 @@ def restore_search_intents(store, items, discovery_id):
     contexts = {}
     for item, origin in stale:
         source_id = sources.get(request_id(origin))
-        if not source_id and not item.get("carryover"):
+        if not source_id and not use_executed_query and not item.get("carryover"):
             source_id = discovery_id
         if not source_id:
             continue
@@ -127,10 +138,12 @@ def restore_search_intents(store, items, discovery_id):
             ).fetchone()
             tasks = json.loads(row[0] or "[]") if row else []
             creators = json.loads(row[1] or "{}") if row else {}
-            contexts[source_id] = (
-                {(task.get("family_id"), task.get("query")): task for task in tasks},
-                creators,
-            )
+            plans = {(task.get("family_id"), task.get("query")): task for task in tasks}
+            if use_executed_query:
+                for task in tasks:
+                    if original := task.get("initial_query"):
+                        plans.setdefault((task.get("family_id"), original), task)
+            contexts[source_id] = plans, creators
         plans, creators = contexts[source_id]
         family = origin.get("family_id")
         if origin["source"] == "search":
@@ -139,10 +152,16 @@ def restore_search_intents(store, items, discovery_id):
                 origin["initial_query"] = task["initial_query"]
         else:
             creator = creators.get(str(origin.get("creator_id")), {})
-            seed = creator.get("seed_query")
-            if seed and creator.get("family_id") == family:
+            seed = origin.get("seed_query") if use_executed_query else None
+            if creator.get("family_id") == family:
+                if use_executed_query and (query := creator.get(seed_field)):
+                    origin[seed_field] = query
+                    continue
+                seed = seed or creator.get("seed_query")
+            if seed:
                 task = plans.get((family, seed), {})
-                origin["seed_query"] = task.get("initial_query") or seed
+                query_field = "query" if use_executed_query else "initial_query"
+                origin[seed_field] = task.get(query_field) or seed
 
 
 def assessed_subjects(item, observation):

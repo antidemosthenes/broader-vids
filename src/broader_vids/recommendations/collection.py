@@ -2,6 +2,10 @@ from broader_vids.http import BudgetExhausted, PublicHttp
 from broader_vids.recommendations.engagement import collect_snapshot
 from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
 from broader_vids.recommendations.collection_policy import default_collection_policy
+from broader_vids.recommendations.relevance import (
+    EXECUTED_QUERY_POLICY,
+    restore_search_intents,
+)
 from broader_vids.storage import utc_now
 from broader_vids.time_budget import report_limit
 import hashlib
@@ -136,6 +140,7 @@ def refill_candidates(
     tasks.append(tasks.pop(tasks.index(task)))
     known = {item["canonical_id"]: item for item in state["candidate_pool"]}
     context = page_context("search", task, retrieval.last_receipt)
+    new_records = []
     for rank, item in enumerate(items, 1):
         record = known.get(item["canonical_id"])
         if record is None:
@@ -149,9 +154,12 @@ def refill_candidates(
             }
             state["candidate_pool"].append(record)
             known[item["canonical_id"]] = record
+            new_records.append(record)
         origin = candidate_origin(item, context, rank)
         if origin not in record.setdefault("origins", []):
             record["origins"].append(origin)
+    if run["settings"].get("ranking_policy_version", 1) >= EXECUTED_QUERY_POLICY:
+        restore_search_intents(store, new_records, use_executed_query=True)
     save()
     return True
 

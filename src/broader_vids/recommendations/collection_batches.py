@@ -24,8 +24,10 @@ from broader_vids.recommendations.ranking import fair_buffer
 from broader_vids.recommendations.screening import rejection_reason, screening_score
 from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
 from broader_vids.recommendations.relevance import (
+    EXECUTED_QUERY_POLICY,
     SCREENING_RELEVANCE_POLICY,
     origin_intent,
+    restore_search_intents,
 )
 from broader_vids.recommendations.personalization import (
     blended_screening_score,
@@ -46,11 +48,13 @@ def collect_batches(
         raise ValueError(
             "The saved collection policy is unsupported; keep its original compatible runtime."
         )
-    early_relevance = (
-        settings.get("ranking_policy_version", 1) >= SCREENING_RELEVANCE_POLICY
-    )
+    ranking_policy = settings.get("ranking_policy_version", 1)
+    early_relevance = ranking_policy >= SCREENING_RELEVANCE_POLICY
+    use_executed_query = ranking_policy >= EXECUTED_QUERY_POLICY
     targets = policy["targets"]
-    state.setdefault("candidate_pool", list(state["buffer"]))
+    pool = state.setdefault("candidate_pool", list(state["buffer"]))
+    if use_executed_query:
+        restore_search_intents(store, pool, use_executed_query=True)
     state.setdefault("pool_index", 0)
     state.setdefault("screening_rejections", {})
     collection = state.setdefault(
@@ -85,7 +89,12 @@ def collect_batches(
                 origins = [
                     origin
                     for origin in item.get("origins", [])
-                    if (intent := origin_intent(origin)) is None
+                    if (
+                        intent := origin_intent(
+                            origin, use_executed_query=use_executed_query
+                        )
+                    )
+                    is None
                     or list(intent) not in checked
                 ]
                 if not origins:

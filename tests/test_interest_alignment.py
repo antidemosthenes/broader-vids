@@ -503,7 +503,7 @@ class InterestAlignmentTests(unittest.TestCase):
             search_intents,
         )
 
-        def discovery(original):
+        def discovery(original, executed):
             return self.store.create(
                 "youtube",
                 {"kind": "discovery"},
@@ -511,28 +511,28 @@ class InterestAlignmentTests(unittest.TestCase):
                     "plan": [
                         {
                             "family_id": "crime-node",
-                            "query": "violent crime",
+                            "query": executed,
                             "initial_query": original,
                         }
                     ],
                     "creators": {
                         "channel": {
                             "family_id": "crime-node",
-                            "seed_query": "violent crime",
+                            "seed_query": original,
                         }
                     },
                 },
             )
 
-        old = discovery("homicide forensic evidence")
-        new = discovery("robbery investigation")
+        old = discovery("homicide forensic evidence", "violent crime")
+        new = discovery("robbery investigation", "crime history")
         receipt = {"request_id": self.store.begin_request(old, "fixture")}
         item = candidate(1)
         item["origins"] = [
             {
                 "source": "search",
                 "family_id": "crime-node",
-                "query": "violent crime",
+                "query": "crime history",
                 "topic_label": "Violent crime",
             }
         ]
@@ -556,6 +556,29 @@ class InterestAlignmentTests(unittest.TestCase):
         )
         self.assertEqual(
             search_intents(carryover), [("Violent crime", "homicide forensic evidence")]
+        )
+        restore_search_intents(
+            self.store, [item, carryover], new, use_executed_query=True
+        )
+        self.assertEqual(
+            search_intents(item, use_executed_query=True),
+            [("Violent crime", "crime history")],
+        )
+        self.assertEqual(
+            search_intents(carryover, use_executed_query=True),
+            [("Violent crime", "violent crime")],
+        )
+
+        origin = {**carryover["origins"][0], "receipt": None}
+        origin.pop("seed_search_query")
+        missing_receipt = {**carryover, "carryover": False, "origins": [origin]}
+        restore_search_intents(
+            self.store, [missing_receipt], new, use_executed_query=True
+        )
+        self.assertNotIn("seed_search_query", origin)
+        self.assertEqual(
+            search_intents(missing_receipt, use_executed_query=True),
+            [("Violent crime", "homicide forensic evidence")],
         )
 
     def test_travel_alignment_classifies_the_previous_legacy_list_in_the_same_call(
