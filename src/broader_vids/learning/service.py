@@ -12,7 +12,7 @@ from broader_vids.learning.features import (
     quality_prior,
     CRITERION_WEIGHTS,
 )
-from broader_vids.learning.inference import fit_logistic, predict, sigmoid
+from broader_vids.learning.inference import check_work, fit_logistic, predict, sigmoid
 from broader_vids.preferences import get_profile, video_payload
 from broader_vids.storage import utc_now
 from broader_vids.recommendations.originality import (
@@ -523,18 +523,22 @@ def prune_models(store, identifier):
     )
 
 
-def ensure_model(store):
-    data = source_data(store)
-    identifier = digest(data)
+def _saved_model(store, identifier):
     row = store.db.execute(
         "SELECT payload FROM learning_models WHERE id=?", (identifier,)
     ).fetchone()
-    if row:
-        return {"id": identifier, **json.loads(row[0])}
-    with store.lease(LEARNING_LOCK):
+    return {"id": identifier, **json.loads(row[0])} if row else None
+
+
+def ensure_model(store, *, wait_seconds=0):
+    if model := _saved_model(store, digest(source_data(store))):
+        return model
+    with store.lease(LEARNING_LOCK, wait_seconds=wait_seconds, check=check_work):
         for _ in range(3):
             data = source_data(store)
             identifier = digest(data)
+            if model := _saved_model(store, identifier):
+                return model
             payload = train(data)
             with store.db:
                 store.db.execute("BEGIN IMMEDIATE")

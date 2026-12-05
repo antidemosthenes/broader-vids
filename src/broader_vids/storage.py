@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import uuid
 import tempfile
 
@@ -63,6 +64,10 @@ def mark_profile(root):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+class LeaseBusy(ValueError):
+    pass
 
 
 class Store:
@@ -205,7 +210,7 @@ class Store:
         self.db.close()
 
     @contextmanager
-    def lease(self, run_id, *, owner=None):
+    def lease(self, run_id, *, owner=None, wait_seconds=0, check=None):
         self.validate_id(run_id)
         lock = self.root / f"{run_id}.lock"
         if owner is not None:
@@ -219,12 +224,20 @@ class Store:
                 )
             yield owner
             return
-        try:
-            handle = lock.open("x", encoding="utf-8")
-        except FileExistsError:
-            raise ValueError(
-                f"Run {run_id} is locked; verify no worker is active before removing {lock}."
-            ) from None
+        deadline = time.monotonic() + wait_seconds if wait_seconds else 0
+        while True:
+            if check is not None:
+                check()
+            try:
+                handle = lock.open("x", encoding="utf-8")
+                break
+            except FileExistsError:
+                remaining = deadline - time.monotonic() if deadline else 0
+                if remaining <= 0:
+                    raise LeaseBusy(
+                        f"Run {run_id} is locked; verify no worker is active before removing {lock}."
+                    ) from None
+                time.sleep(min(0.05, remaining))
         try:
             token = uuid.uuid4().hex
             handle.write(json.dumps({"pid": os.getpid(), "token": token}))

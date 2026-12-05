@@ -338,29 +338,36 @@ def batch_report(store, identifier):
         for p, child in run["state"]["children"].items()
     }
     published = _published_status(result["status"] for result in platforms.values())
+    elapsed = live_elapsed(run)
+    shared_time = report_limit(run["settings"])
+    remaining = None if shared_time is None else max(0, shared_time - elapsed)
     report = {
         "run_id": identifier,
         "status": published or run["status"],
         "reason": _publication_reason(published) if published else run["reason"],
         "stop_cause": None if published else run["state"].get("stop_cause"),
-        "elapsed_seconds": live_elapsed(run),
-        "shared_max_seconds": report_limit(run["settings"]),
+        "elapsed_seconds": elapsed,
+        "shared_max_seconds": shared_time,
+        "shared_remaining_seconds": remaining,
         "platforms": platforms,
     }
     atomic_json(root / "report.json", report)
     for child in run["state"]["children"].values():
         write_recommendation_report(store, child)
-    (root / "digest.md").write_text(
-        report["reason"]
-        + "\n\n"
-        + "\n\n".join(
-            (store.root / "recommendations" / child / "digest.md").read_text(
-                encoding="utf-8"
-            )
-            for child in run["state"]["children"].values()
-        ),
-        encoding="utf-8",
+    sections = [report["reason"]]
+    if report["status"] == "paused":
+        sections.append(
+            "The batch has no shared time limit."
+            if remaining is None
+            else f"{remaining:.1f} seconds remain in the shared time allowance."
+        )
+    sections.extend(
+        (store.root / "recommendations" / child / "digest.md").read_text(
+            encoding="utf-8"
+        )
+        for child in run["state"]["children"].values()
     )
+    (root / "digest.md").write_text("\n\n".join(sections), encoding="utf-8")
     return report, root / "report.json"
 
 

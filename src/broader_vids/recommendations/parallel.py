@@ -50,6 +50,7 @@ class Runtime:
             raise ValueError("Shared worker limits must be positive integers.")
         self.preparations = threading.BoundedSemaphore(preparations)
         self.models = threading.BoundedSemaphore(models)
+        self.learning = threading.BoundedSemaphore(1)
         self.platform_preparations = {
             platform: threading.BoundedSemaphore(min(2, preparations))
             for platform in ("youtube", "bilibili")

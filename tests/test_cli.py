@@ -100,6 +100,8 @@ class CliTests(unittest.TestCase):
                             "low",
                             "--max-assessments",
                             "0",
+                            "--max-seconds",
+                            "90",
                         ]
                     )
                     self.assertEqual(result, expected_exit)
@@ -107,6 +109,19 @@ class CliTests(unittest.TestCase):
                     report = json.loads(output.getvalue())
                     self.assertEqual(report["status"], expected_status)
                     self.assertEqual(report["dashboard"], server)
+                    if platform == "both":
+                        self.assertGreater(report["shared_remaining_seconds"], 0)
+                        for entry in report["platforms"].values():
+                            self.assertEqual(
+                                entry["remaining_allowances"]["requests"], 320
+                            )
+                            self.assertEqual(
+                                entry["remaining_allowances"]["model_calls"], 0
+                            )
+                    else:
+                        self.assertEqual(
+                            report["remaining_allowances"]["requests"], 320
+                        )
                     restart.assert_called_once_with(
                         Path(directory).resolve(), "restart", open_browser=False
                     )
@@ -117,6 +132,12 @@ class CliTests(unittest.TestCase):
                             main([*run_args, "report", report["run_id"]]), 0
                         )
                     self.assertNotIn("dashboard", json.loads(inspection.getvalue()))
+                    if platform == "both":
+                        digest = Path(report["digest_path"]).read_text(encoding="utf-8")
+                        self.assertIn(
+                            "seconds remain in the shared time allowance", digest
+                        )
+                        self.assertIn("320 metadata requests", digest)
                     self.assertEqual(restart.call_count, 1)
 
                     if platform == "both":

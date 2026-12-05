@@ -8,7 +8,7 @@ from broader_vids.evidence.service import atomic_json
 from broader_vids.preferences import pending_videos
 from broader_vids.creators import policy_summary
 from broader_vids.recommendations.timing import live_elapsed
-from broader_vids.recommendations.budgets import request_budget
+from broader_vids.recommendations.budgets import model_call_count, request_budget
 
 
 def candidate_failures(store, run):
@@ -195,26 +195,57 @@ def recommendation_report(store, identifier):
     run = store.get(identifier)
     if run["settings"].get("kind") != "recommendation":
         raise ValueError("Not a recommendation run.")
-    from broader_vids.recommendations.budgets import model_call_count
-
-    state = run["state"]
+    settings, state = run["settings"], run["state"]
+    requests = request_budget(store, run)
+    planning_calls = state.get("planning_model_calls", 0)
+    if state.get("phase") == "discovery" and state.get("discovery_run"):
+        row = store.db.execute(
+            "SELECT json_array_length(state,'$.exploration.attempts') FROM runs WHERE id=?",
+            (state["discovery_run"],),
+        ).fetchone()
+        if row and row[0] is not None:
+            planning_calls = max(
+                planning_calls,
+                row[0] - settings.get("discovery_initial_planning_calls", 0),
+            )
+    model_calls = (
+        model_call_count(state) + planning_calls - state.get("planning_model_calls", 0)
+    )
+    reservations = state.get("inflight", {}).values()
+    reserved_calls = sum(work.get("model_reservation", 0) for work in reservations)
+    reserved_bytes = sum(work.get("bytes", 0) for work in reservations)
+    elapsed = live_elapsed(run)
+    time_limit = report_limit(settings)
     return {
         "run_id": identifier,
         "platform": run["platform"],
         "status": run["status"],
         "reason": run["reason"],
-        "settings": {**run["settings"], "max_seconds": report_limit(run["settings"])},
-        "request_budget": request_budget(store, run),
+        "settings": {**settings, "max_seconds": time_limit},
+        "request_budget": requests,
+        "remaining_allowances": {
+            "requests": requests["remaining"],
+            "model_calls": max(
+                0, settings["max_assessments"] - model_calls - reserved_calls
+            ),
+            "media_bytes": max(
+                0, settings["max_bytes"] - state["download_bytes"] - reserved_bytes
+            ),
+            "time_seconds": None
+            if time_limit is None
+            else max(0, time_limit - elapsed),
+        },
         "candidate_failures": candidate_failures(store, run),
-        "elapsed_seconds": live_elapsed(run),
+        "elapsed_seconds": elapsed,
         **state,
+        "planning_model_calls": planning_calls,
         "creator_rules": policy_summary(state.get("creator_rules", {})),
         "blacklist_sync": {
             k: v
             for k, v in state.get("blacklist_sync", {}).items()
             if k != "account_id"
         },
-        "total_model_calls": model_call_count(state),
+        "total_model_calls": model_calls,
         "counts": {
             "fresh_buffer": len(state["buffer"]),
             "eligible_buffer": len(state["buffer"]),
@@ -287,6 +318,20 @@ def write_recommendation_report(store, identifier):
         )
     elif report["status"] != "completed":
         lines.extend([f"Work remains: {html.escape(report['reason'])}", ""])
+    if report["status"] not in {"completed", "partial"}:
+        left = report["remaining_allowances"]
+        time_left = (
+            "No overall time limit."
+            if left["time_seconds"] is None
+            else f"{left['time_seconds']:.1f} seconds remaining."
+        )
+        lines.extend(
+            [
+                f"Remaining allowance includes {left['requests']} metadata requests, "
+                f"{left['model_calls']} model calls, and {left['media_bytes'] / 2**20:,.1f} MiB of media. {time_left}",
+                "",
+            ]
+        )
     sync = report.get("blacklist_sync", {})
     if sync.get("status") == "failed":
         lines.extend(

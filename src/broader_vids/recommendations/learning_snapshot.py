@@ -1,6 +1,8 @@
 import json
 
+from broader_vids.evidence.media import EvidencePending
 from broader_vids.learning.service import ensure_model
+from broader_vids.storage import LeaseBusy
 
 
 def round_learning(store, run):
@@ -22,7 +24,15 @@ def freeze_learning(store, run):
         round_learning(store, run)
         return
     for _ in range(3):
-        model = ensure_model(store)
+        try:
+            model = ensure_model(store, wait_seconds=30)
+        except LeaseBusy as error:
+            raise EvidencePending(
+                "The preference model lock did not clear. Check for an active fit or preference import before continuing.",
+                retryable=True,
+                scope="run",
+                category="busy",
+            ) from error
         with store.db:
             store.db.execute("BEGIN IMMEDIATE")
             if not store.db.execute(

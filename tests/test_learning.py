@@ -260,6 +260,45 @@ class LearningStorageTests(unittest.TestCase):
         self.store.close()
         self.directory.cleanup()
 
+    def test_contending_recommendation_reuses_fit_after_held_lease(self):
+        from pathlib import Path
+
+        from broader_vids.learning.service import LEARNING_LOCK
+
+        attempted = threading.Event()
+        fitting = threading.Event()
+        lock = self.store.root / f"{LEARNING_LOCK}.lock"
+        open_path = Path.open
+
+        def observe(path, *args, **kwargs):
+            try:
+                return open_path(path, *args, **kwargs)
+            except FileExistsError:
+                if path == lock:
+                    attempted.set()
+                raise
+
+        def ensure(store_wait):
+            with closing(Store(self.store.root)) as local:
+                return ensure_model(local, wait_seconds=store_wait)
+
+        def fit(data):
+            fitting.set()
+            self.assertTrue(attempted.wait(5))
+            return train(data)
+
+        with (
+            patch.object(Path, "open", observe),
+            patch("broader_vids.learning.service.train", side_effect=fit) as training,
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            first = executor.submit(ensure, 0)
+            self.assertTrue(fitting.wait(5))
+            second = executor.submit(ensure, 5)
+            self.assertEqual(first.result(7), second.result(7))
+        training.assert_called_once()
+        self.assertFalse(lock.exists())
+
     def cohort(self):
         for i in range(1, 31):
             item = example(i)
