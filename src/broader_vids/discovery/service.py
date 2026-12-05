@@ -145,6 +145,7 @@ def page_context(source, task, receipt):
                 "topic_depth",
                 "allocation_domain",
                 "seed_query",
+                "seed_search_query",
             )
             if key in task
         },
@@ -158,6 +159,8 @@ def candidate_origin(item, context, rank):
 def merge_page(run, items, source, task, receipt, cursor=None):
     state = run["state"]
     origin_base = page_context(source, task, receipt)
+    seed_search_query = task.get("query" if source == "search" else "seed_search_query")
+    seed_context = {"seed_search_query": seed_search_query} if seed_search_query else {}
     for rank, item in enumerate(items[:40], 1):
         identifier = item["canonical_id"]
         if (
@@ -183,6 +186,7 @@ def merge_page(run, items, source, task, receipt, cursor=None):
                     "id": creator,
                     "name": item["creator_name"],
                     "seed_query": task.get("initial_query") or task.get("query"),
+                    **seed_context,
                     "family_id": task.get("family_id"),
                     "domains": task.get("domains", []),
                     "observed_videos": [],
@@ -304,6 +308,7 @@ def _creator_tasks(run):
                                 "topic_ancestors",
                                 "topic_depth",
                                 "allocation_domain",
+                                "seed_search_query",
                             )
                             if key in creator
                         },

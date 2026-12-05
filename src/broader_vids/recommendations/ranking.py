@@ -8,6 +8,7 @@ from broader_vids.recommendations.originality import provenance
 from broader_vids.creators import excluded
 from broader_vids.recommendations.series import long_series
 from broader_vids.recommendations.relevance import (
+    EXECUTED_QUERY_POLICY,
     RELEVANCE_RANKING_POLICY,
     SCREENING_RELEVANCE_POLICY,
     assessed_subjects,
@@ -20,7 +21,7 @@ from broader_vids.recommendations.screening import (
 )
 
 
-CURRENT_RANKING_POLICY = SCREENING_RELEVANCE_POLICY
+CURRENT_RANKING_POLICY = EXECUTED_QUERY_POLICY
 SUPPORTED_RANKING_POLICIES = (
     1,
     2,
@@ -28,6 +29,7 @@ SUPPORTED_RANKING_POLICIES = (
     4,
     5,
     RELEVANCE_RANKING_POLICY,
+    SCREENING_RELEVANCE_POLICY,
     CURRENT_RANKING_POLICY,
 )
 

@@ -260,7 +260,8 @@ The value $h$ counts the creator in recent recommendation exposures.
 Randomness enters discovery rather than adding a random final-score bonus.
 This score component measures creator diversity.
 Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
-Under ranking policy 7, a search candidate must match the main subject and purpose of at least one source query before admission.
+Under ranking policies 7 and 8, a search candidate must match at least one source intent before admission.
+Policy 8 requires the video to match the main subject and purpose of the selected topic and the executed query.
 A close facet can match the subject. An incidental mention or shared category cannot establish relevance.
 An independent Home result can enter through that source.
 Ranking policy 6 checks search relevance after assessment.

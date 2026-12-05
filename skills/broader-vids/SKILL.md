@@ -115,7 +115,9 @@ Require at least 100 views, three likes, and a like/view ratio of at least 1%.
 Bilibili additionally requires coin/view at least 0.1% and favorite/view at least 0.2%.
 Missing required metrics fail screening.
 Use the saved screening policy. New rounds balance search-query coverage across thirty-five inspection slots before content quality assessment.
-Ranking policy 7 checks search relevance before admission to the 100-video pool.
+Ranking policies 7 and 8 check search relevance before admission to the 100-video pool.
+Policy 8 uses the selected topic and the query that produced the result.
+For a creator result, use the topic query that found the creator.
 Admit search results whose main subject and purpose match at least one search intent.
 An independent Home result can qualify through Home.
 Respect the saved policy when continuing an older round.
@@ -148,6 +150,8 @@ Report the first failure and remaining allowances before proposing continuation.
 New rounds allow 320 metadata requests per platform, including blacklist sync and collection refills.
 A request cap does not guarantee 100 eligible videos.
 If the request cap stops collection, report accepted counts, group deficits, and any saved unfinished batch.
+Describe `counts.pending_batch_eligible` as candidates that passed metadata checks and await admission to the pool.
+Offer an increase only when the paused platform has a cap below 1,000 requests.
 Only increase that cap when the user requests or approves an increase.
 Use `continue RUN_ID --max-requests N`, up to 1,000, to apply that explicit increase.
 Use the parent batch ID for a two-platform round.

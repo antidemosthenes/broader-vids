@@ -45,16 +45,22 @@ def collection_budget_message(store, run):
     active = state.get("collection", {}).get("active", {})
     pending = len(active.get("eligible", []))
     detail = (
-        f" Another {pending} eligible videos await completion of the saved batch."
+        f" In the unfinished batch, {pending} passed metadata checks."
+        " Admission to the pool is pending."
         if pending
         else ""
     )
+    continuation = (
+        "Increase --max-requests to continue. "
+        "The request count and any saved time limit still apply."
+        if budget["limit"] < MAX_METADATA_REQUESTS
+        else "The round reached the maximum metadata request limit."
+    )
     return (
-        f"Metadata request allowance exhausted ({budget['used']}/{budget['limit']} used); "
-        f"{len(state['buffer'])}/100 videos passed admission and "
-        f"{len(state.get('screening_rejections', {}))} were rejected.{detail} "
-        "Saved candidates remain available. Explicitly increase --max-requests when continuing; "
-        "any explicit time allowance and prior request use do not reset."
+        f"The round used {budget['used']} of {budget['limit']} metadata requests. "
+        f"The pool contains {len(state['buffer'])} of 100 candidates. "
+        f"Screening rejected {len(state.get('screening_rejections', {}))} candidates.{detail} "
+        f"Saved candidates remain available. {continuation}"
     )
 
 

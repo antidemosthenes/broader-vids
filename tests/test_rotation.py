@@ -452,6 +452,16 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(calls[:2], [first["query"], first["fallback_query"]])
         self.assertTrue(task["query_simplified"])
         self.assertEqual(task["node_id"], first["node_id"])
+        origins = [
+            origin
+            for item in result["state"]["candidates"].values()
+            for origin in item["origins"]
+            if origin["source"] == "creator_archive"
+        ]
+        self.assertTrue(origins)
+        for origin in origins:
+            self.assertEqual(origin["seed_query"], first["query"])
+            self.assertEqual(origin["seed_search_query"], first["fallback_query"])
 
     def test_new_round_model_is_pinned_and_feedback_changes_only_the_next_snapshot(
         self,
