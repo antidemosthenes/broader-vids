@@ -1,3 +1,4 @@
+from collections import Counter
 from contextlib import nullcontext
 import json
 from pathlib import Path
@@ -7,10 +8,13 @@ import tempfile
 from broader_vids.evidence.media import EvidencePending, public_error
 from broader_vids.http import AccessPaused, BudgetExhausted
 from broader_vids.recommendations.budgets import model_call_count, screening_call_limit
+from broader_vids.recommendations.collection_policy import collection_lane
 from broader_vids.recommendations.relevance import (
     EXECUTED_QUERY_POLICY,
+    SHORTLIST_RELEVANCE_POLICY,
     matched_origins,
     restore_search_intents,
+    scoped_origins,
     search_intents,
 )
 from broader_vids.token_usage import tracked_call
@@ -29,7 +33,7 @@ INSTRUCTIONS = (
     "A song called Violent Crimes does not match homicide investigations or forensic evidence. "
     "Use the meaning of the title and description together. Judge the selected part when it has a descriptive title. "
     "Use the archive description as context. Reject incidental mentions, shared names and videos that only share a broad category. "
-    "Return an empty matches list if the metadata does not support any supplied intent. Return JSON only.\n"
+    "{response_guidance}Return JSON only.\n"
 )
 
 
@@ -73,7 +77,7 @@ def _video(item, index, intents):
     }
 
 
-def _schema(size):
+def _schema(size, fields):
     return {
         "type": "object",
         "additionalProperties": False,
@@ -85,10 +89,13 @@ def _schema(size):
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["index", "matches"],
+                    "required": ["index", *fields],
                     "properties": {
                         "index": {"type": "integer"},
-                        "matches": {"type": "array", "items": {"type": "integer"}},
+                        **{
+                            key: {"type": "array", "items": {"type": "integer"}}
+                            for key in fields
+                        },
                     },
                 },
             }
@@ -96,7 +103,7 @@ def _schema(size):
     }
 
 
-def _decisions(response, videos):
+def _decisions(response, videos, fields):
     rows = response.get("videos") if isinstance(response, dict) else None
     if not isinstance(rows, list) or len(rows) > len(videos):
         return {}
@@ -104,7 +111,7 @@ def _decisions(response, videos):
     for row in rows:
         if not isinstance(row, dict):
             continue
-        index, matches = row.get("index"), row.get("matches")
+        index = row.get("index")
         if type(index) is not int or index not in videos:
             continue
         if index in seen:
@@ -112,13 +119,17 @@ def _decisions(response, videos):
             continue
         seen.add(index)
         allowed = videos[index]["intent_ids"]
-        if (
-            isinstance(matches, list)
-            and len(matches) <= len(allowed)
-            and all(type(value) is int and value in allowed for value in matches)
-            and len(set(matches)) == len(matches)
+        groups = {key: row.get(key) for key in fields}
+        if not all(
+            isinstance(values, list) and len(values) <= len(allowed)
+            for values in groups.values()
         ):
-            result[index] = matches
+            continue
+        combined = [value for values in groups.values() for value in values]
+        if all(type(value) is int and value in allowed for value in combined) and len(
+            set(combined)
+        ) == len(combined):
+            result[index] = groups
     return result
 
 
@@ -126,9 +137,10 @@ def screen_search_batch(
     store, run, active, remaining, save, *, runtime=None, runner=None
 ):
     settings, state = run["settings"], run["state"]
-    use_executed_query = (
-        settings.get("ranking_policy_version", 1) >= EXECUTED_QUERY_POLICY
-    )
+    ranking_policy = settings.get("ranking_policy_version", 1)
+    use_executed_query = ranking_policy >= EXECUTED_QUERY_POLICY
+    shortlist_stage = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
+    fields = ("matches", "uncertain") if shortlist_stage else ("matches",)
     original_items = items = active["eligible"]
     if not use_executed_query:
         items = [
@@ -161,10 +173,19 @@ def screen_search_batch(
     instructions = INSTRUCTIONS.format(
         query_guidance=EXECUTED_QUERY_GUIDANCE
         if use_executed_query
-        else LEGACY_QUERY_GUIDANCE
+        else LEGACY_QUERY_GUIDANCE,
+        response_guidance=(
+            "Use matches for intents the metadata supports. "
+            "Use uncertain for plausible intents when the metadata omits evidence about the main subject or purpose. "
+            "Omit clearly unrelated intents from both lists. "
+            if shortlist_stage
+            else "Return an empty matches list if the metadata does not support any supplied intent. "
+        ),
     )
     while pending and active.get("search_attempts", 0) < 4:
         if model_call_count(state) >= screening_call_limit(settings):
+            if shortlist_stage:
+                break
             raise BudgetExhausted(
                 "Search relevance screening reached its model-call allowance before filling the eligible pool.",
                 resource="model_calls",
@@ -191,7 +212,9 @@ def screen_search_batch(
         ) as temporary:
             root = Path(temporary)
             schema = root / "schema.json"
-            schema.write_text(json.dumps(_schema(len(pending))), encoding="utf-8")
+            schema.write_text(
+                json.dumps(_schema(len(pending), fields)), encoding="utf-8"
+            )
             slot = (
                 runtime.slot(runtime.models, remaining, runtime.cancelled)
                 if runtime
@@ -246,14 +269,22 @@ def screen_search_batch(
                         raise
                     active["search_error"] = public_error(error)
                     continue
-            for index, matches in _decisions(response, pending).items():
+            for index, groups in _decisions(response, pending, fields).items():
                 numbers = pending.pop(index)["intent_ids"]
-                decisions[str(index)] = [numbers.index(match) for match in matches]
+                positions = {
+                    key: [numbers.index(value) for value in values]
+                    for key, values in groups.items()
+                }
+                decisions[str(index)] = (
+                    positions if shortlist_stage else positions["matches"]
+                )
             save()
 
     if remaining() <= 0:
         raise BudgetExhausted("Search relevance screening stopped before admission.")
     rejections = state["screening_rejections"]
+    if shortlist_stage:
+        return _screened_shortlist(items, scopes, decisions, rejections)
     search_rejected = state["collection"]["search_rejected_intents"]
     previous = active.get("previous_search_intents", {})
     eligible = []
@@ -282,3 +313,57 @@ def screen_search_batch(
         rejections.pop(item["canonical_id"], None)
         eligible.append({**item, "origins": origins, "search_screened": True})
     return eligible
+
+
+def _screened_shortlist(items, scopes, decisions, rejections):
+    results = []
+    for index, (item, intents) in enumerate(zip(items, scopes)):
+        key = item["canonical_id"]
+        supported = scoped_origins(item)
+        if item.get("origins") and not supported:
+            rejections[key] = "search_relevance_unverified"
+            continue
+        item = {**item, "origins": supported}
+        match = decisions.get(str(index))
+        origins = matched_origins(
+            item, intents, match["matches"] if match else [], use_executed_query=True
+        )
+        pending = bool(intents and not origins)
+        if pending:
+            origins = (
+                matched_origins(
+                    item, intents, match["uncertain"], use_executed_query=True
+                )
+                if match
+                else item["origins"]
+            )
+            if not origins:
+                rejections[key] = "search_not_relevant"
+                continue
+        results.append(
+            {
+                **item,
+                "origins": origins,
+                "search_screened": not pending,
+                "search_relevance_pending": pending,
+            }
+        )
+    return results
+
+
+def select_shortlist(store, run, active, limit, remaining, save, *, runtime=None):
+    profile = run["settings"]["profile"]
+    lanes = Counter(
+        collection_lane(item, profile) for item in active["eligible"][:limit]
+    )
+    screened = screen_search_batch(store, run, active, remaining, save, runtime=runtime)
+    screened.sort(key=lambda item: item["search_relevance_pending"])
+    selected, alternates = [], []
+    for item in screened:
+        lane = collection_lane(item, profile)
+        if lanes[lane]:
+            selected.append(item)
+            lanes[lane] -= 1
+        else:
+            alternates.append(item)
+    return [*selected, *alternates[: limit - len(selected)]]

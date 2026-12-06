@@ -162,29 +162,30 @@ flowchart TD
   AA -- "Continue this round" --> A["Save round rules and model settings; charge automated preflight time"]
   Y -- No --> A
   A --> B["Discover videos and include pending candidates"]
-  B --> C["Start or resume a batch of up to 100 unseen candidates; allocate by remaining group deficits"]
-  C --> Q["Use saved candidates; fetch same-group search continuations when needed"]
-  Q -- "No candidates or exhausted allowance" --> P["Pause and preserve progress"]
+  B --> C["Limit creator-only candidates and allocate metadata batches by remaining group deficits"]
+  C --> Q["Use saved candidates and continue search in each group when needed"]
+  Q -- "Sources exhausted" --> I
   Q --> D{"Known exclusion or invalid listing duration?"}
   D -- "Yes: discard candidate" --> R{"Batch scan finished?"}
   D -- No --> E["Read fresh cached metadata or retrieve metadata"]
-  E -- "Access, schema, or allowance failure" --> P
+  E -- "Access, schema, or time failure" --> P["Pause and preserve progress"]
+  E -- "Request cap" --> H
   E --> F{"Resolved duration and raw counts pass admission bounds?"}
   F -- "No: discard candidate" --> R
-  F -- Yes --> G["Keep candidate for the text-only relevance check"]
+  F -- Yes --> G["Keep the metadata-qualified candidate"]
   G --> R
   R -- No --> D
-  R -- Yes --> RS["Check topic and purpose against metadata before admission"]
-  RS -- "Allowance exhausted" --> P
-  RS --> H["Score relevant survivors with 80% metadata score and 20% frozen learned interest; fill each group's missing slots"]
-  H --> I{"Eligible pool contains 71 familiar and 29 exploratory videos?"}
-  I -- No --> C
-  I -- Yes --> J["Recalculate the same screening score across the eligible pool; select 35 while balancing search-query coverage"]
-  J --> K["Reuse valid quality evidence or prepare captions and frames for AI assessment"]
+  R -- Yes --> H["Score qualified candidates and fill the missing slots in each group"]
+  H --> I{"Pool is full or collection reached a limit?"}
+  I -- "More candidates available" --> C
+  I -- "Stopped with fewer than 35" --> P
+  I -- "Full or stopped with at least 35" --> J["Rank up to 50 candidates with query diversity"]
+  J --> RS["Check relevance and select up to 35 for inspection"]
+  RS --> K["Reuse valid quality evidence or prepare captions and frames for AI assessment"]
   K -- "Access challenge or exhausted run allowance" --> P
   K -- "Candidate failure: continue other inspections" --> K
   K --> L["Recheck duration and exclusions and require assessed quality of at least 60"]
-  L --> LA["Align assessed labels and summary with saved interests in a text-only batch"]
+  L --> LA["Align assessed content with saved interests and resolve uncertain search matches"]
   LA --> M["Prefer the lowest topic and query overlap; compare full scores after duration adjustment"]
   M --> N["Publish up to 10 recommendations for this platform"]
   P --> O["Show a provisional preview when eligible assessments exist"]
@@ -221,14 +222,18 @@ A video with a qualifying familiar origin counts once in the familiar group.
 These source labels do not establish a preference or prove the video's topic.
 Each completed batch contributes its highest screening scores only to missing slots in the corresponding group.
 Later batches allocate more raw candidates to the group with the larger deficit.
+Policy 9 scans at most twice the number of missing slots in each group per batch.
 Rejected exploratory candidates cannot create extra familiar slots.
 Use existing discovered candidates before requesting more pages.
 When a group lacks candidates, continue its saved search queries.
 Repeated pages or continuation cursors stop that query instead of repeating its videos.
-A source-exhausted batch can contain fewer than 100 raw candidates.
-An unfinished batch keeps its index and eligible survivors for continuation.
-The collector keeps a bounded summary for completed batches.
-It releases their active batch data.
+A batch can contain fewer than 100 raw candidates.
+Policy 9 lets up to four creator-only results per creator enter metadata screening.
+The total limit is twelve creator-only results per platform.
+A separate search or Home origin qualifies a candidate without this limit.
+An archive origin needs a topic query or topic label.
+At the request cap, the collector admits candidates that passed metadata checks in the unfinished batch.
+The collector saves a summary of each completed batch and releases its active data.
 
 Screening policy 5 combines 80% of the metadata screening score with 20% learned interest.
 The metadata score keeps its 70% community-response and 30% title-anchor weights.
@@ -237,21 +242,18 @@ Otherwise, it uses a broad-subject estimate when available.
 Unknown context receives a neutral value of 50.
 Screening uses verified video context and does not infer quality.
 Use depth only when the engine verifies the video level.
-Before admission to the 100-video pool, ranking policies 7 and 8 check search relevance in text-only batches.
-The engine uses titles, descriptions, and tags from discovery and metadata checks.
-Policy 8 checks the selected topic and the query that produced the result.
-For a creator result, it uses the topic query that found the creator.
-Require a main subject and purpose that match the intended topic or a close facet.
+Ranking policy 9 uses metadata checks to fill the pool.
+The engine ranks up to fifty candidates with query diversity for the text-only relevance check.
+The fifty include up to fifteen alternates for the thirty-five inspection slots.
+The check uses titles, descriptions, and tags to verify the main subject and purpose.
+It uses the selected topic and the query that found the video or creator.
 A general linear algebra lecture can match the fallback query for linear algebra.
-The engine retains the original query in the discovery record.
-Optional query details can improve the screening score through the existing anchor check.
-A game trailer can show an interface and gameplay. It qualifies for game design only if it explains design decisions or development.
+A game trailer qualifies for game design only if it explains design decisions or development.
 An independent Home result can qualify through Home.
-Reject unsupported search matches before admission and use later collection batches to fill the remaining slots.
-When source or resource limits prevent a full pool, pause before quality assessment.
-
-Screening policy 5 selects thirty-five videos while balancing search-query coverage.
-Screening policy 4 also balances query coverage across thirty-five inspection slots.
+Clear mismatches stop before media preparation.
+The engine prefers confirmed matches and uses alternates from the same group when available.
+An uncertain candidate can use assessed evidence to confirm its relevance before publication.
+Ranking policies 7 and 8 check relevance during pool collection.
 At each slot, the engine favors queries with fewer selected videos, then the higher applicable screening score.
 All retrieval origins count when a video appears under several queries.
 When only a few queries supply candidates, repeat queries fill the remaining inspection slots.
@@ -262,7 +264,8 @@ Feedback saved during a round affects later rounds.
 Equal screening scores use canonical video IDs as the tie-breaker.
 Pending recommendations compete using the same screening rules without guaranteed slots.
 Collection continues through saved searches within request limits, any explicit time allowance, and a 4,000-candidate safety limit.
-If either eligible group remains short at a limit or source exhaustion, the run remains incomplete and quality assessment does not start.
+At the request cap or source exhaustion, policy 9 can use a smaller pool if it contains at least thirty-five metadata-qualified candidates.
+The report gives the pool size and the reason that collection stopped.
 The default metadata allowance is 320 requests per platform, including blacklist sync and search refills.
 This is a request cap, not a candidate count or a guarantee of 100 accepted videos.
 An explicit continuation can increase the saved request cap up to 1,000.
@@ -376,11 +379,12 @@ An interest edit does not trigger a full reassessment.
 
 If alignment fails, the engine retries three times after the initial call.
 It then uses exact saved-interest matches and reports the fallback.
-Ranking policies 7 and 8 use the search relevance decision from screening.
+Ranking policy 9 uses this batch to check unresolved search matches against the assessed content.
+A search-only result needs a supported search match before it can enter the final list.
 
 The engine applies a duration deduction after the learned final score: 20 × clamp((300 − t) / 240, 0, 1).
 The deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds freeze ranking policy 8.
+New rounds freeze ranking policy 9.
 A continuation keeps its saved query plan and checks the latest published list again before selection.
 Verified portrait dimensions, where height exceeds width, add a five-point final-score deduction.
 The engine uses saved media dimensions and reports both deductions in Score details.

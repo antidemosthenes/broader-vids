@@ -25,7 +25,11 @@ from broader_vids.discovery.service import (
 from broader_vids.recommendations.engagement import (
     collect_snapshot,
 )
-from broader_vids.recommendations.collection_policy import default_collection_policy
+from broader_vids.recommendations.collection_policy import (
+    default_collection_policy,
+    limit_creator_expansion,
+    merge_candidate_origins,
+)
 from broader_vids.evidence.service import create_evidence, prepare_evidence
 from broader_vids.evidence.media import EvidencePending, public_error
 from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp
@@ -79,6 +83,8 @@ from broader_vids.recommendations.screening import (
 )
 from broader_vids.recommendations.originality import provenance, assessment_context
 from broader_vids.recommendations.relevance import (
+    RELEVANCE_RESERVE,
+    SHORTLIST_RELEVANCE_POLICY,
     RELEVANCE_RANKING_POLICY,
     previous_travel,
     previous_travel_inputs,
@@ -352,7 +358,11 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
     complete = (
         len(state["selected"]) == 10
         and state["assessment_complete"]
-        and len(state["shortlist"]) == inspection_limit(run["settings"])
+        and (
+            run["settings"].get("ranking_policy_version", 1)
+            >= SHORTLIST_RELEVANCE_POLICY
+            or len(state["shortlist"]) == inspection_limit(run["settings"])
+        )
     )
     run.update(
         status="completed" if complete else "partial",
@@ -445,27 +455,58 @@ def enrich_buffer(store, run, http, remaining, save, runtime=None):
         snapshot_collector=collect_snapshot,
         runtime=runtime,
     )
-    pending_ids = {
-        item["canonical_id"] for item in pending_videos(store, run["platform"])
-    }
-    state = run["state"]
-    state["shortlist"], rejected = screen(
-        state["buffer"],
-        [item for item in state["buffer"] if item["canonical_id"] in pending_ids],
-        video_states(store, run["platform"]),
-        run["settings"]["profile"],
-        state.get("creator_rules"),
-        policy_version=CURRENT_SCREENING_POLICY,
-        limit=inspection_limit(run["settings"]),
-        learning=round_learning(store, run),
-    )
-    state["rejections"] = {**state.get("screening_rejections", {}), **rejected}
-    limit = inspection_limit(run["settings"])
-    if len(state["shortlist"]) != limit:
-        raise EvidencePending(
-            f"Fewer than {limit} eligible screening entries remain; quality assessment has not started."
+    state, settings = run["state"], run["settings"]
+    ranking_policy = settings.get("ranking_policy_version", 1)
+    check_shortlist = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
+    limit = inspection_limit(settings)
+    active = state.get("shortlist_relevance")
+    if active is None:
+        pending_ids = {
+            item["canonical_id"] for item in pending_videos(store, run["platform"])
+        }
+        buffer = state["buffer"]
+        if check_shortlist:
+            admitted = {item["canonical_id"] for item in buffer}
+            observed = {
+                item["canonical_id"]: item
+                for item in state["candidate_pool"]
+                if item["canonical_id"] in admitted
+            }
+            buffer = [
+                merge_candidate_origins(item, observed.get(item["canonical_id"], {}))
+                for item in buffer
+            ]
+        ranked, rejected = screen(
+            buffer,
+            [item for item in buffer if item["canonical_id"] in pending_ids],
+            video_states(store, run["platform"]),
+            settings["profile"],
+            state.get("creator_rules"),
+            policy_version=CURRENT_SCREENING_POLICY,
+            limit=limit,
+            reserve=RELEVANCE_RESERVE if check_shortlist else 0,
+            learning=round_learning(store, run),
         )
-    if run["settings"].get("ranking_policy_version", 1) == RELEVANCE_RANKING_POLICY:
+        state["rejections"] = {**state.get("screening_rejections", {}), **rejected}
+        if check_shortlist:
+            active = state["shortlist_relevance"] = {"eligible": ranked}
+            save()
+        else:
+            state["shortlist"] = ranked
+            if len(ranked) != limit:
+                raise EvidencePending(
+                    f"Fewer than {limit} eligible screening entries remain; quality assessment has not started."
+                )
+    if check_shortlist:
+        from broader_vids.recommendations.relevance_screening import select_shortlist
+
+        state["shortlist"] = select_shortlist(
+            store, run, active, limit, remaining, save, runtime=runtime
+        )
+        state["rejections"].update(state["screening_rejections"])
+        state["relevance_checked"] = len(active["search_decisions"])
+        state.pop("shortlist_relevance")
+    if ranking_policy == RELEVANCE_RANKING_POLICY:
         restore_search_intents(store, state["shortlist"], state.get("discovery_run"))
     state["phase"] = "assess"
     save()
@@ -508,8 +549,12 @@ def execute_recommendation(
         )
         limit -= min(20, limit * 0.05)
 
-        def remaining():
-            if runtime is not None and runtime.cancelled.is_set():
+        def remaining(*, ignore_cancellation=False):
+            if (
+                not ignore_cancellation
+                and runtime is not None
+                and runtime.cancelled.is_set()
+            ):
                 return 0
             elapsed = time.monotonic() - started
             return min(
@@ -517,15 +562,20 @@ def execute_recommendation(
                 (max_seconds - elapsed) if max_seconds is not None else float("inf"),
             )
 
-        def require_time(message):
-            seconds = remaining()
+        def cancellation_error():
             if runtime is not None and runtime.cancelled.is_set():
-                raise EvidencePending(
+                return EvidencePending(
                     "Recommendation stopped after cancellation of the combined round.",
                     retryable=True,
                     scope="run",
                     category="cancelled",
                 )
+            return None
+
+        def require_time(message):
+            seconds = remaining()
+            if error := cancellation_error():
+                raise error
             if seconds <= 0:
                 raise BudgetExhausted(message)
             return seconds
@@ -676,15 +726,34 @@ def execute_recommendation(
                         )
                     )
                 states = video_states(store, run["platform"])
+                discovered = source["state"]["candidates"]
                 available = [
                     i
-                    for i in source["state"]["candidates"].values()
+                    for i in discovered.values()
                     if not states.get(i["canonical_id"], {}).get("watched")
                     and not states.get(i["canonical_id"], {}).get("dismissed")
                     and not states.get(i["canonical_id"], {}).get("pending")
                     and not excluded_creator(i, state.get("creator_rules"))
                 ]
-                state["candidate_pool"] = fair_buffer([*available, *pending], 1000)
+                if (
+                    settings.get("ranking_policy_version", 1)
+                    >= SHORTLIST_RELEVANCE_POLICY
+                ):
+                    candidates = [
+                        *available,
+                        *(
+                            merge_candidate_origins(
+                                entry, discovered.get(entry["canonical_id"], {})
+                            )
+                            for entry in pending
+                        ),
+                    ]
+                    restore_search_intents(store, candidates, use_executed_query=True)
+                    state["candidate_pool"] = fair_buffer(
+                        limit_creator_expansion(candidates), 1000
+                    )
+                else:
+                    state["candidate_pool"] = fair_buffer([*available, *pending], 1000)
                 state["pool_index"] = 0
                 state["buffer"] = []
                 state["screening_rejections"] = {}
@@ -951,6 +1020,13 @@ def execute_recommendation(
                 error = BudgetExhausted(
                     collection_budget_message(store, run), resource="http_requests"
                 )
+            elif (
+                state["phase"] == "enrich"
+                and isinstance(error, BudgetExhausted)
+                and error.resource is None
+                and remaining(ignore_cancellation=True) > 0
+            ):
+                error = cancellation_error() or error
             failure = failure_details(error, state["phase"])
             if failure["stage"] == "discovery" and failure["category"] == "cancelled":
                 failure["scope"] = "run"

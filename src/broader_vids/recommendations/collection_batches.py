@@ -26,6 +26,7 @@ from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
 from broader_vids.recommendations.relevance import (
     EXECUTED_QUERY_POLICY,
     SCREENING_RELEVANCE_POLICY,
+    SHORTLIST_RELEVANCE_POLICY,
     origin_intent,
     restore_search_intents,
 )
@@ -49,11 +50,14 @@ def collect_batches(
             "The saved collection policy is unsupported; keep its original compatible runtime."
         )
     ranking_policy = settings.get("ranking_policy_version", 1)
-    early_relevance = ranking_policy >= SCREENING_RELEVANCE_POLICY
+    shortlist_relevance = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
+    early_relevance = (
+        SCREENING_RELEVANCE_POLICY <= ranking_policy < SHORTLIST_RELEVANCE_POLICY
+    )
     use_executed_query = ranking_policy >= EXECUTED_QUERY_POLICY
     targets = policy["targets"]
     pool = state.setdefault("candidate_pool", list(state["buffer"]))
-    if use_executed_query:
+    if early_relevance and use_executed_query:
         restore_search_intents(store, pool, use_executed_query=True)
     state.setdefault("pool_index", 0)
     state.setdefault("screening_rejections", {})
@@ -103,17 +107,38 @@ def collect_batches(
             values[collection_lane(item, settings["profile"])].append(item)
         return values
 
+    def use_smaller_pool(reason):
+        if shortlist_relevance and len(state["buffer"]) >= settings["inspection_limit"]:
+            collection["stopped_at"] = reason
+            save()
+            return True
+        return False
+
     def reserve_batch():
-        allocation = batch_allocations(deficits(), policy["batch_size"])
+        missing = deficits()
+        allocation = batch_allocations(missing, policy["batch_size"])
+        desired = missing if shortlist_relevance else allocation
+        refill_order = LANES
+        if shortlist_relevance:
+            allocation = {
+                lane: min(allocation[lane], 2 * missing[lane]) for lane in LANES
+            }
+            refill_order = sorted(
+                LANES, key=lambda lane: -missing[lane] / targets[lane]
+            )
         exhausted = set()
         no_progress = Counter()
         while True:
             available = queues()
+            if shortlist_relevance and any(
+                available[lane] for lane in LANES if missing[lane]
+            ):
+                break
             lane = next(
                 (
                     lane
-                    for lane in LANES
-                    if len(available[lane]) < allocation[lane] and lane not in exhausted
+                    for lane in refill_order
+                    if len(available[lane]) < desired[lane] and lane not in exhausted
                 ),
                 None,
             )
@@ -146,7 +171,8 @@ def collect_batches(
         for lane in LANES:
             selected.extend(fair_buffer(available[lane], allocation[lane]))
         if not selected:
-            missing = deficits()
+            if use_smaller_pool("sources_exhausted"):
+                return None
             raise EvidencePending(
                 f"Collection cannot fill the eligible pool: {missing['familiar']} familiar and {missing['exploratory']} exploratory slots remain. "
                 "Saved source continuations have no further eligible candidates within the current limits."
@@ -184,6 +210,14 @@ def collect_batches(
             (item["canonical_id"],),
         ).fetchone()
         return not row or not metadata_fresh(json.loads(row[0]), run["platform"])
+
+    def release_batch(active):
+        if active["index"] < len(active["items"]):
+            seen.difference_update(
+                item["canonical_id"] for item in active["items"][active["index"] :]
+            )
+            collection["seen"] = sorted(seen)
+        collection.pop("active", None)
 
     def finish_batch(active):
         if early_relevance:
@@ -224,7 +258,7 @@ def collect_batches(
         collection["history"].append(
             {
                 "batch": collection["batches_completed"],
-                "scanned": len(active["items"]),
+                "scanned": active["index"],
                 "eligible": len(eligible),
                 "admitted": len(admitted),
                 "admitted_by_lane": dict(
@@ -235,86 +269,114 @@ def collect_batches(
             }
         )
         collection["history"] = collection["history"][-40:]
-        collection.pop("active", None)
+        release_batch(active)
         if not any(deficits().values()):
             collection.pop("search_rejected_intents", None)
         save()
 
+    if collection.get("stopped_at") or not any(deficits().values()):
+        return
     authenticated = settings["use_browser"] and run["platform"] == "bilibili"
-    with (
-        metadata_session(store, http, authenticated),
-        SnapshotPool(store, http, remaining, snapshot_collector) as snapshots,
-    ):
-        while any(deficits().values()):
-            if remaining() <= 0:
-                raise BudgetExhausted(
-                    "Candidate collection time budget exhausted before 100 balanced eligible videos."
-                )
-            active = collection.get("active") or reserve_batch()
-            while active["index"] < len(active["items"]):
+    snapshots = None
+    try:
+        with (
+            metadata_session(store, http, authenticated),
+            SnapshotPool(store, http, remaining, snapshot_collector) as snapshots,
+        ):
+            while any(deficits().values()):
                 if remaining() <= 0:
                     raise BudgetExhausted(
-                        "Candidate collection time budget exhausted during a saved batch."
+                        "Candidate collection time budget exhausted before 100 balanced eligible videos."
                     )
-                item = dict(active["items"][active["index"]])
-                snapshots.prefetch(active["items"][active["index"] :], needs_snapshot)
-                reason = rejection_reason(
-                    item,
-                    states,
-                    settings["profile"],
-                    state.get("creator_rules"),
-                    require_metrics=False,
-                )
-                if reason is None:
-                    row = store.db.execute(
-                        "SELECT payload FROM engagement_snapshots WHERE canonical_id=?",
-                        (item["canonical_id"],),
-                    ).fetchone()
-                    snapshot = json.loads(row[0]) if row else None
-                    if not snapshot or not metadata_fresh(snapshot, run["platform"]):
-                        try:
-                            snapshot = snapshots.get(item, save)
-                        except MetadataUnavailable as error:
-                            reason = str(error)
-                            collection.setdefault("metadata_failures", {})[
-                                item["canonical_id"]
-                            ] = {
-                                "canonical_id": item["canonical_id"],
-                                "platform": run["platform"],
-                                "title": item["title"],
-                                "url": item["url"],
-                                "status": "skipped",
-                                "stage": "metadata",
-                                "reason": reason,
-                                "download_attempts": 0,
-                                "download_retries": 0,
-                                "failed_download_attempts": 0,
-                                "completed_download_attempts": 0,
-                                "download_outcome": "not_attempted",
-                                "metadata_attempts": error.attempts,
-                                "metadata_retries": error.attempts - 1,
-                                "candidate_retries": 0,
-                                "stop_reason": "retry_exhausted",
-                            }
-                        else:
-                            with store.db:
-                                store.db.execute(
-                                    "INSERT OR REPLACE INTO engagement_snapshots VALUES(?,?)",
-                                    (item["canonical_id"], json.dumps(snapshot)),
-                                )
-                    if reason is None:
-                        apply_snapshot(item, snapshot or {})
-                        reason = rejection_reason(
-                            item,
-                            states,
-                            settings["profile"],
-                            state.get("creator_rules"),
+                active = collection.get("active") or reserve_batch()
+                if active is None:
+                    return
+                while active["index"] < len(active["items"]):
+                    if remaining() <= 0:
+                        raise BudgetExhausted(
+                            "Candidate collection time budget exhausted during a saved batch."
                         )
-                if reason:
-                    state["screening_rejections"][item["canonical_id"]] = reason
-                else:
-                    active["eligible"].append(item)
-                active["index"] += 1
-                state["pool_index"] += 1
-                save()
+                    item = dict(active["items"][active["index"]])
+                    if shortlist_relevance and "origins" in item:
+                        item["origins"] = list(item["origins"])
+                    snapshots.prefetch(
+                        active["items"][active["index"] :], needs_snapshot
+                    )
+                    reason = rejection_reason(
+                        item,
+                        states,
+                        settings["profile"],
+                        state.get("creator_rules"),
+                        require_metrics=False,
+                    )
+                    if reason is None:
+                        row = store.db.execute(
+                            "SELECT payload FROM engagement_snapshots WHERE canonical_id=?",
+                            (item["canonical_id"],),
+                        ).fetchone()
+                        snapshot = json.loads(row[0]) if row else None
+                        if not snapshot or not metadata_fresh(
+                            snapshot, run["platform"]
+                        ):
+                            try:
+                                snapshot = snapshots.get(item, save)
+                            except MetadataUnavailable as error:
+                                reason = str(error)
+                                collection.setdefault("metadata_failures", {})[
+                                    item["canonical_id"]
+                                ] = {
+                                    "canonical_id": item["canonical_id"],
+                                    "platform": run["platform"],
+                                    "title": item["title"],
+                                    "url": item["url"],
+                                    "status": "skipped",
+                                    "stage": "metadata",
+                                    "reason": reason,
+                                    "download_attempts": 0,
+                                    "download_retries": 0,
+                                    "failed_download_attempts": 0,
+                                    "completed_download_attempts": 0,
+                                    "download_outcome": "not_attempted",
+                                    "metadata_attempts": error.attempts,
+                                    "metadata_retries": error.attempts - 1,
+                                    "candidate_retries": 0,
+                                    "stop_reason": "retry_exhausted",
+                                }
+                            else:
+                                with store.db:
+                                    store.db.execute(
+                                        "INSERT OR REPLACE INTO engagement_snapshots VALUES(?,?)",
+                                        (item["canonical_id"], json.dumps(snapshot)),
+                                    )
+                        if reason is None:
+                            apply_snapshot(item, snapshot or {})
+                            reason = rejection_reason(
+                                item,
+                                states,
+                                settings["profile"],
+                                state.get("creator_rules"),
+                            )
+                    if reason:
+                        state["screening_rejections"][item["canonical_id"]] = reason
+                    else:
+                        active["eligible"].append(item)
+                    active["index"] += 1
+                    state["pool_index"] += 1
+                    save()
+                finish_batch(active)
+    except BudgetExhausted as error:
+        if (
+            not shortlist_relevance
+            or error.resource != "http_requests"
+            or remaining() <= 0
+        ):
+            raise
+        if snapshots is not None and snapshots.first_error is not None:
+            raise snapshots.first_error from None
+        active = collection.get("active")
+        if active and active["index"]:
             finish_batch(active)
+        elif active and len(state["buffer"]) >= settings["inspection_limit"]:
+            release_batch(active)
+        if any(deficits().values()) and not use_smaller_pool("request_cap"):
+            raise

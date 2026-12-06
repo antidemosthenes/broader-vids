@@ -347,6 +347,18 @@ def write_recommendation_report(store, identifier):
                 "",
             ]
         )
+    if ended := report.get("collection", {}).get("stopped_at"):
+        reason = (
+            "the metadata request cap"
+            if ended == "request_cap"
+            else "source exhaustion"
+        )
+        lines.extend(
+            [
+                f"Collection stopped at {reason}. The round used the available metadata-qualified pool.",
+                "",
+            ]
+        )
     if count := report["counts"]["search_relevance_rejected"]:
         lines.extend(
             [

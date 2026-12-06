@@ -497,6 +497,63 @@ class InterestAlignmentTests(unittest.TestCase):
         )
         self.assertNotIn("interest_alignment", aligned_items(run, [items[0]])[0])
 
+    def test_only_unresolved_shortlist_matches_use_assessed_content(self):
+        from broader_vids.policy import Policy
+        from broader_vids.recommendations.ranking import rank_slate
+        from broader_vids.recommendations.relevance import SHORTLIST_RELEVANCE_POLICY
+
+        run = self.create_run(
+            [
+                (1, "Algebra lecture", "Mathematics", ["math"]),
+                (2, "Matrix examples", "Mathematics", ["math"]),
+                (3, "Song about numbers", "Music", ["math"]),
+            ],
+            overrides={"ranking_policy_version": SHORTLIST_RELEVANCE_POLICY},
+        )
+        items = run["state"]["shortlist"]
+        for index, item in enumerate(items):
+            item.update(
+                origins=[
+                    {
+                        "source": "search",
+                        "topic_label": "Algebra",
+                        "query": "algebra",
+                        "initial_query": "algebra matrix decomposition",
+                    }
+                ],
+                search_screened=index == 0,
+                search_relevance_pending=index != 0,
+                engagement_score={"score": 60},
+            )
+        ids = [item["canonical_id"] for item in items]
+
+        def runner(prompt, *_):
+            videos = json.loads(prompt.split("\n", 1)[1])["videos"]
+            self.assertNotIn("search_intents", videos[0])
+            for video in videos[1:]:
+                self.assertEqual(video["search_intents"], [["Algebra", "algebra"]])
+            result = self.response_for(prompt)
+            result["search_relevance"] = [
+                {"canonical_id": ids[1], "search_matches": [0]},
+                {"canonical_id": ids[2], "search_matches": []},
+            ]
+            return result, None
+
+        self.prepare(run, runner)
+        for confirmed, expected in ((True, ids[:2]), (False, ids[:1])):
+            if not confirmed:
+                run["state"]["interest_alignment"]["records"][ids[1]].pop(
+                    "search_matches"
+                )
+            results = rank_slate(
+                aligned_items(run, items),
+                run["state"]["evidence"],
+                run["settings"]["profile"],
+                Policy().weights,
+                ranking_policy_version=SHORTLIST_RELEVANCE_POLICY,
+            )
+            self.assertCountEqual([row["canonical_id"] for row in results], expected)
+
     def test_legacy_discovery_and_carryover_recover_their_own_search_intents(self):
         from broader_vids.recommendations.relevance import (
             restore_search_intents,

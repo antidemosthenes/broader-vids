@@ -688,6 +688,84 @@ class ParallelTests(unittest.TestCase):
                 self.assertEqual(result["state"]["first_failure"]["scope"], "run")
                 self.assertIsNone(result["state"]["discovery_run"])
 
+    def test_metadata_cancellation_reports_the_platform_that_reached_its_cap(self):
+        from broader_vids.http import BudgetExhausted
+
+        identifier = create_batch(
+            self.store,
+            max_requests=1,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+        batch = self.store.get(identifier)
+        for child_id in batch["state"]["children"].values():
+            child = self.store.get(child_id)
+            child["state"]["phase"] = "enrich"
+            self.store.save(child)
+
+        bilibili_screening = threading.Event()
+
+        def screen(store, run, http, remaining, save, runtime):
+            if run["platform"] == "youtube":
+                self.assertTrue(bilibili_screening.wait(5))
+                request = store.begin_request(run["id"], "fixture")
+                store.end_request(request, "ok")
+                raise BudgetExhausted(
+                    "Request limit reached.", resource="http_requests"
+                )
+            bilibili_screening.set()
+            self.assertTrue(runtime.cancelled.wait(5))
+            self.assertEqual(remaining(), 0)
+            raise BudgetExhausted("The metadata deadline was reached.")
+
+        with patch(
+            "broader_vids.recommendations.service.enrich_buffer", side_effect=screen
+        ):
+            result = execute_batch(self.store, identifier)
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(result["state"]["stop_cause"]["platform"], "youtube")
+        youtube, bilibili = (
+            self.store.get(result["state"]["children"][platform])
+            for platform in ("youtube", "bilibili")
+        )
+        self.assertEqual(youtube["state"]["first_failure"]["category"], "budget")
+        self.assertEqual(bilibili["state"]["first_failure"]["category"], "cancelled")
+        self.assertEqual(bilibili["state"]["first_failure"]["scope"], "run")
+        self.assertIn("cancellation of the combined round", bilibili["reason"])
+
+    def test_elapsed_metadata_deadline_keeps_its_reason_when_the_batch_cancels(self):
+        from broader_vids.http import BudgetExhausted
+        from broader_vids.recommendations.service import execute_recommendation
+
+        identifier = create_recommendation(
+            self.store,
+            "bilibili",
+            max_seconds=60,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+        child = self.store.get(identifier)
+        child["state"]["phase"] = "enrich"
+        self.store.save(child)
+        runtime = Runtime()
+
+        def screen(*args):
+            clock.monotonic.return_value = 60
+            runtime.stop("youtube", "enrich", "YouTube reached its request cap.")
+            raise BudgetExhausted("The metadata deadline was reached.")
+
+        with (
+            patch("broader_vids.recommendations.service.time") as clock,
+            patch(
+                "broader_vids.recommendations.service.enrich_buffer", side_effect=screen
+            ),
+        ):
+            clock.monotonic.return_value = 0
+            result = execute_recommendation(self.store, identifier, runtime=runtime)
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(result["reason"], "The metadata deadline was reached.")
+        self.assertEqual(result["state"]["first_failure"]["category"], "budget")
+
     def test_allowance_counts_discovery_attempts_before_parent_checkpoint(self):
         from broader_vids.discovery.service import create_discovery
         from broader_vids.recommendations.reports import recommendation_report
