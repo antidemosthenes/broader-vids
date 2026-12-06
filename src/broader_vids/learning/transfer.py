@@ -341,6 +341,41 @@ def parse_bundle(text):
         raise ValueError("The preference file has an invalid structure.") from error
 
 
+def _windows_pasted_path(path):
+    parts = path.parts
+    if not path.is_absolute() or len(path.drive) != 2 or ".." in parts:
+        return None
+    markers = [index for index, part in enumerate(parts[1:-1], 1) if part == "_"]
+    if len(markers) != 1 or markers[0] < 2:
+        return None
+    index = markers[0]
+    try:
+        Path(*parts[:index]).lstat()
+    except FileNotFoundError:
+        return Path(*parts[: index - 1], parts[index - 1] + "_", *parts[index + 1 :])
+    return None
+
+
+def read_import_file(filename, *, repair_pasted_path=False):
+    path = Path(filename).expanduser()
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError as original_error:
+        repaired = _windows_pasted_path(path) if repair_pasted_path else None
+        if repaired is None:
+            raise
+        try:
+            handle = repaired.open("rb")
+        except FileNotFoundError:
+            raise original_error from None
+        path = repaired
+    with handle:
+        raw = handle.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("The preference file must not exceed 8 MiB.")
+    return parse_bundle(raw.decode("utf-8-sig")), path.absolute()
+
+
 def _deadline(deadline):
     if time.monotonic() > deadline:
         raise ValueError("Preference processing reached its time allowance.")

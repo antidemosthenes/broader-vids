@@ -526,10 +526,9 @@ def main(argv=None):
                     from broader_vids.learning.transfer import (
                         export_preferences,
                         import_preferences,
-                        parse_bundle,
                         preview_import,
+                        read_import_file,
                         write_export,
-                        MAX_BYTES,
                     )
 
                     if args.profile_command == "preset":
@@ -554,18 +553,14 @@ def main(argv=None):
                             }
                         )
                     else:
-                        with Path(args.file).expanduser().open("rb") as handle:
-                            raw = handle.read(MAX_BYTES + 1)
-                        if len(raw) > MAX_BYTES:
-                            raise ValueError(
-                                "The preference file must not exceed 8 MiB."
-                            )
-                        bundle = parse_bundle(raw.decode("utf-8-sig"))
-                        emit(
-                            import_preferences(store, bundle, _validated=True)
-                            if args.apply
-                            else preview_import(store, bundle, _validated=True)
+                        bundle, source_path = read_import_file(
+                            args.file, repair_pasted_path=not args.apply
                         )
+                        if args.apply:
+                            emit(import_preferences(store, bundle, _validated=True))
+                        else:
+                            report = preview_import(store, bundle, _validated=True)
+                            emit({**report, "source_path": str(source_path)})
                     return 0
                 emit(
                     set_profile(store, args.interest)

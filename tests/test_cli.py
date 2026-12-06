@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -227,6 +228,43 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(
                     len(list((Path(directory) / "backups").glob("*.json"))), 1
                 )
+
+    @unittest.skipUnless(os.name == "nt", "Windows path syntax")
+    def test_import_preview_repairs_a_pasted_underscore_and_returns_the_source(self):
+        from broader_vids.learning.presets import starter_preferences
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "profile"
+            source = root / "user_" / "preferences.json"
+            supplied = root / "user" / "_" / source.name
+            source.parent.mkdir()
+            source.write_text(json.dumps(starter_preferences()), encoding="utf-8")
+            args = ["--data-dir", str(profile), "profile", "import"]
+
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main([*args, str(supplied)]), 0)
+            preview = json.loads(output.getvalue())
+            self.assertTrue(preview["compatible"])
+            self.assertEqual(Path(preview["source_path"]), source)
+            self.assertFalse((profile / "backups").exists())
+
+            with redirect_stderr(io.StringIO()):
+                self.assertNotEqual(main([*args, str(supplied), "--apply"]), 0)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main([*args, preview["source_path"], "--apply"]), 0)
+            self.assertTrue(json.loads(output.getvalue())["imported"])
+
+            supplied.parent.parent.mkdir()
+            with redirect_stderr(io.StringIO()):
+                self.assertNotEqual(main([*args, str(supplied)]), 0)
+            supplied.parent.mkdir()
+            supplied.write_bytes(source.read_bytes())
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main([*args, str(supplied)]), 0)
+            self.assertEqual(
+                Path(json.loads(output.getvalue())["source_path"]), supplied
+            )
 
     def test_fresh_profile_uses_untrained_priors_without_the_preset(self):
         from contextlib import closing

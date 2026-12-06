@@ -21,7 +21,9 @@ Check Node.js, UV, Claude CLI, FFmpeg, yt-dlp, Pillow, and the selected platform
 
 Successful setup removes obsolete managed runtimes and wheel copies. Report any `storage_cleanup.issues` without treating cleanup alone as an installation failure.
 
-Use `onboarding questions`, `onboarding status`, `profile show`, and `onboarding configure` as required by the engine. Preview starter preferences or imports before applying them. Open Bilibili sign-in only when needed. Wait for the user to report sign-in completion, then check access.
+Use `onboarding questions`, `onboarding status`, `profile show`, and `onboarding configure` as required by the engine.
+Follow [Restore or set interests](broader-vids-setup/SKILL.md#restore-or-set-interests) for the user's preference choice.
+Open Bilibili sign-in only when needed. Wait for the user to report sign-in completion, then check access.
 
 Follow [Offer optional notifications](broader-vids-setup/SKILL.md#offer-optional-notifications) after platform access checks.
 
