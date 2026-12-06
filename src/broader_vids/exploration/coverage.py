@@ -302,13 +302,18 @@ def record_recommendations(store, run):
     from broader_vids.recommendations.relevance import (
         RELEVANCE_RANKING_POLICY,
         SCREENING_RELEVANCE_POLICY,
+        SHORTLIST_RELEVANCE_POLICY,
         verified_origins,
     )
 
     ranking_policy = run["settings"].get("ranking_policy_version", 1)
     for item in run["state"].get("selected", []):
         origins = (
-            verified_origins(item, early=ranking_policy >= SCREENING_RELEVANCE_POLICY)
+            verified_origins(
+                item,
+                early=ranking_policy >= SCREENING_RELEVANCE_POLICY,
+                use_assessed_relevance=ranking_policy >= SHORTLIST_RELEVANCE_POLICY,
+            )
             if ranking_policy >= RELEVANCE_RANKING_POLICY
             else item.get("origins", [])
         )

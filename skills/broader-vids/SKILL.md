@@ -115,10 +115,12 @@ Require at least 100 views, three likes, and a like/view ratio of at least 1%.
 Bilibili additionally requires coin/view at least 0.1% and favorite/view at least 0.2%.
 Missing required metrics fail screening.
 Use the saved screening policy. New rounds balance search-query coverage across thirty-five inspection slots before content quality assessment.
-Ranking policies 7 and 8 check search relevance before admission to the 100-video pool.
-Policy 8 uses the selected topic and the query that produced the result.
+Ranking policy 9 fills the pool with metadata-qualified candidates.
+It checks relevance for up to 50 ranked candidates before assessment.
+It checks uncertain matches again with assessed content before publication.
+Report a search match only when the main subject and purpose support the selected topic and the query that ran.
 For a creator result, use the topic query that found the creator.
-Admit search results whose main subject and purpose match at least one search intent.
+Ranking policies 7 and 8 check relevance before pool admission.
 An independent Home result can qualify through Home.
 Respect the saved policy when continuing an older round.
 For travel, prefer destinations outside the previous published list for the same platform.
@@ -126,7 +128,9 @@ Use the saved topic diversity result and the full calibrated score.
 If the assessed pool needs repeat topics to fill the list, disclose the saved diversity relaxation.
 Pending entries compete under the same rules without reserved slots or a queue capacity gate.
 Stop collection at the saved time, request and candidate limits.
-Report fewer than 100 eligible entries as incomplete without starting quality assessment.
+Policy 9 can use a smaller pool at the request cap or source exhaustion if at least 35 candidates passed metadata checks.
+Report the pool size and why collection stopped.
+For older rounds, follow the saved pool requirements.
 A complete final list contains ten videos per platform.
 Report a finished short list as Partial. Continue only when the report shows unfinished work.
 Show all requested platform lists before the final candidate-failure summary.

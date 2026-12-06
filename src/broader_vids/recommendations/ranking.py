@@ -11,6 +11,8 @@ from broader_vids.recommendations.relevance import (
     EXECUTED_QUERY_POLICY,
     RELEVANCE_RANKING_POLICY,
     SCREENING_RELEVANCE_POLICY,
+    SHORTLIST_RELEVANCE_POLICY,
+    RELEVANCE_RESERVE,
     assessed_subjects,
     destination_codes,
     verified_origins,
@@ -21,7 +23,7 @@ from broader_vids.recommendations.screening import (
 )
 
 
-CURRENT_RANKING_POLICY = EXECUTED_QUERY_POLICY
+CURRENT_RANKING_POLICY = SHORTLIST_RELEVANCE_POLICY
 SUPPORTED_RANKING_POLICIES = (
     1,
     2,
@@ -30,6 +32,7 @@ SUPPORTED_RANKING_POLICIES = (
     5,
     RELEVANCE_RANKING_POLICY,
     SCREENING_RELEVANCE_POLICY,
+    EXECUTED_QUERY_POLICY,
     CURRENT_RANKING_POLICY,
 )
 
@@ -78,13 +81,14 @@ def screen(
     *,
     policy_version=5,
     limit=DEFAULT_INSPECTION_LIMIT,
+    reserve=0,
     learning=None,
 ):
     if policy_version != CURRENT_SCREENING_POLICY:
         raise ValueError(
             "Unsupported screening policy; start a new recommendation round."
         )
-    if limit != DEFAULT_INSPECTION_LIMIT:
+    if limit != DEFAULT_INSPECTION_LIMIT or reserve not in (0, RELEVANCE_RESERVE):
         raise ValueError(
             "Unsupported inspection limit; start a new recommendation round."
         )
@@ -141,7 +145,7 @@ def screen(
     )
     from broader_vids.recommendations.diversity import balanced_inspection
 
-    selected = balanced_inspection(ordered, limit)
+    selected = balanced_inspection(ordered, limit + reserve)
     chosen = {item["canonical_id"] for item in selected}
     for item in eligible:
         if item["canonical_id"] not in chosen:
@@ -214,7 +218,12 @@ def rank_slate(
         relevant = []
         for item in pool:
             key = item["canonical_id"]
-            origins = verified_origins(item, early=early)
+            origins = verified_origins(
+                item,
+                early=early,
+                use_assessed_relevance=ranking_policy_version
+                >= SHORTLIST_RELEVANCE_POLICY,
+            )
             alignment = item.get("interest_alignment", {})
             if item.get("origins") and not origins:
                 if relevance_rejections is not None:

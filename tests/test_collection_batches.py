@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from broader_vids.evidence.media import EvidencePending
-from broader_vids.http import BudgetExhausted, PublicHttp
+from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp
 from broader_vids.preferences import set_profile
 from broader_vids.recommendations.budgets import (
     collection_budget_message,
@@ -19,6 +19,10 @@ from broader_vids.recommendations.collection import (
 )
 from broader_vids.recommendations.collection_policy import collection_lane
 from broader_vids.recommendations.ranking import rank_slate, screen
+from broader_vids.recommendations.relevance import (
+    EXECUTED_QUERY_POLICY,
+    SCREENING_RELEVANCE_POLICY,
+)
 from broader_vids.recommendations.engagement import BilibiliVideoUnavailable
 from broader_vids.recommendations.reports import candidate_failures
 from broader_vids.recommendations.service import create_recommendation
@@ -49,7 +53,9 @@ class CollectionBatchTests(unittest.TestCase):
         self.profile = set_profile(self.store, ["math"])
         self.fetched = []
 
-    def run_data(self, candidates, max_requests=320, platform="youtube"):
+    def run_data(
+        self, candidates, max_requests=320, platform="youtube", *, ranking_policy=None
+    ):
         identifier = create_recommendation(
             self.store,
             platform,
@@ -58,6 +64,13 @@ class CollectionBatchTests(unittest.TestCase):
             reasoning_effort="low",
         )
         run = self.store.get(identifier)
+        if ranking_policy is not None:
+            run["settings"]["ranking_policy_version"] = ranking_policy
+            with self.store.db:
+                self.store.db.execute(
+                    "UPDATE runs SET settings=? WHERE id=?",
+                    (json.dumps(run["settings"]), identifier),
+                )
         run["state"].update(phase="enrich", candidate_pool=candidates)
         self.store.save(run)
         return run
@@ -95,7 +108,9 @@ class CollectionBatchTests(unittest.TestCase):
             item(1000 + i, "exploratory", 0 if i < 25 or 29 <= i < 69 else 200 + i)
             for i in range(250)
         ]
-        run = self.run_data(familiar + exploratory)
+        run = self.run_data(
+            familiar + exploratory, ranking_policy=EXECUTED_QUERY_POLICY
+        )
         self.collect(run)
         state = run["state"]
         self.assertEqual(len(state["buffer"]), 100)
@@ -152,7 +167,9 @@ class CollectionBatchTests(unittest.TestCase):
         exploratory[0]["origins"][0]["source"] = "home"
         home_id = exploratory[0]["canonical_id"]
         ad_id, song_id = (familiar[i]["canonical_id"] for i in (0, 2))
-        run = self.run_data(familiar + exploratory)
+        run = self.run_data(
+            familiar + exploratory, ranking_policy=EXECUTED_QUERY_POLICY
+        )
         attempts, refill_lanes = [], []
 
         def worker(prompt, schema, output, images, timeout):
@@ -277,7 +294,6 @@ class CollectionBatchTests(unittest.TestCase):
         )
 
     def test_fallback_intent_keeps_the_topic_and_uses_the_query_that_ran(self):
-        from broader_vids.recommendations.relevance import SCREENING_RELEVANCE_POLICY
         from broader_vids.recommendations.relevance_screening import screen_search_batch
 
         topic, detailed, fallback = (
@@ -316,7 +332,7 @@ class CollectionBatchTests(unittest.TestCase):
         source = [lecture, creator_video, unrelated]
         run = self.run_data(source, platform="bilibili")
         for policy, expected_query in (
-            (run["settings"]["ranking_policy_version"], fallback),
+            (EXECUTED_QUERY_POLICY, fallback),
             (SCREENING_RELEVANCE_POLICY, detailed),
         ):
             with self.subTest(policy=policy):
@@ -370,6 +386,212 @@ class CollectionBatchTests(unittest.TestCase):
                     ],
                     [[topic, expected_query]],
                 )
+
+    def test_shortlist_uses_checked_prefix_at_cap_and_resumes_classification(self):
+        from broader_vids.recommendations.service import enrich_buffer
+
+        candidates = [item(i, "familiar") for i in range(1, 72)] + [
+            item(i, "exploratory") for i in range(100, 129)
+        ]
+        for value in candidates:
+            origin = value["origins"][0]
+            origin.update(source="search", query=origin["domains"][0])
+            value["origins"].append(
+                {"source": "creator_archive", "creator_id": "unseeded"}
+            )
+        run = self.run_data(candidates, max_requests=20)
+        calls = []
+        dropped = set()
+
+        def runner(prompt, *_):
+            self.assertEqual(self.store.request_count(run["id"]), 80)
+            videos = json.loads(prompt.split("\n", 1)[1])["videos"]
+            calls.append([video["index"] for video in videos])
+            if len(calls) == 2:
+                raise EvidencePending(
+                    "Fixture interruption", scope="run", category="authentication"
+                )
+            if len(calls) == 1:
+                self.assertEqual(len(videos), 50)
+                videos = videos[:-1]
+                dropped.update(v["title"] for v in videos if v["index"] < 20)
+            return {
+                "videos": [
+                    {
+                        "index": row["index"],
+                        "matches": row["intent_ids"] if row["index"] >= 25 else [],
+                        "uncertain": row["intent_ids"]
+                        if 20 <= row["index"] < 25
+                        else [],
+                    }
+                    for row in videos
+                ]
+            }, None
+
+        def enrich(value):
+            enrich_buffer(
+                self.store,
+                value,
+                PublicHttp(self.store, value, anonymous_session=True),
+                lambda: 100,
+                lambda: self.store.save(value),
+            )
+
+        with (
+            patch(
+                "broader_vids.recommendations.service.collect_snapshot", self.snapshot
+            ),
+            patch(
+                "broader_vids.recommendations.relevance_screening.worker_runner",
+                return_value=runner,
+            ),
+        ):
+            with self.assertRaises(BudgetExhausted):
+                enrich(run)
+            self.assertEqual(len(run["state"]["buffer"]), 20)
+            self.assertFalse(calls)
+            increase_request_limit(self.store, run["id"], 80)
+            with self.assertRaisesRegex(EvidencePending, "Fixture interruption"):
+                enrich(self.store.get(run["id"]))
+            checkpoint = self.store.get(run["id"])
+            state = checkpoint["state"]
+            self.assertEqual(len(state["buffer"]), 80)
+            self.assertEqual(state["collection"]["stopped_at"], "request_cap")
+            self.assertEqual(
+                [batch["scanned"] for batch in state["collection"]["history"]], [20, 60]
+            )
+            self.assertEqual(len(state["collection"]["seen"]), 80)
+            self.assertFalse(state["shortlist"])
+            enrich(checkpoint)
+        self.assertEqual(calls[1:], [[49], [49]])
+        self.assertEqual(len(set(self.fetched)), 80)
+        self.assertEqual(state["phase"], "assess")
+        self.assertEqual(len(state["shortlist"]), 30)
+        self.assertEqual(
+            sum(item["search_relevance_pending"] for item in state["shortlist"]), 5
+        )
+        self.assertTrue(
+            dropped.isdisjoint(item["title"] for item in state["shortlist"])
+        )
+        self.assertEqual(len(state["screening_rejections"]), 20)
+        self.assertNotIn("shortlist_relevance", state)
+
+    def test_rediscovered_pending_video_keeps_its_direct_origin_at_creator_cap(self):
+        from broader_vids.recommendations.service import execute_recommendation
+
+        archive = {"source": "creator_archive", "seed_search_query": "algebra"}
+        direct = {"source": "search", "query": "matrix multiplication"}
+        rows = [item(i, "familiar") for i in range(1, 7)]
+        for row in rows:
+            row.update(creator_id="creator", origins=[archive])
+        pending = rows[-1]
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT INTO video_state VALUES(?,?,?,0,0,1,?)",
+                (pending["canonical_id"], "youtube", json.dumps(pending), utc_now()),
+            )
+        by_id = {row["canonical_id"]: row for row in rows}
+        by_id[pending["canonical_id"]] = {**pending, "origins": [direct]}
+        discovery = self.store.create(
+            "youtube",
+            {"kind": "discovery"},
+            {
+                "phase": "finished",
+                "candidates": by_id,
+            },
+        )
+        identifier = create_recommendation(
+            self.store,
+            "youtube",
+            discovery_run=discovery,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+        with patch(
+            "broader_vids.recommendations.service.enrich_buffer",
+            side_effect=EvidencePending("Stop at metadata boundary."),
+        ):
+            run = execute_recommendation(self.store, identifier)
+        pool = {
+            item["canonical_id"]: item["origins"]
+            for item in run["state"]["candidate_pool"]
+        }
+        self.assertEqual(len(pool), 5)
+        self.assertEqual(pool[pending["canonical_id"]], [archive, direct])
+
+    def test_cap_between_batches_releases_unexamined_reservations(self):
+        queued = [item(i, "exploratory") for i in range(100, 129)]
+        run = self.run_data(queued, max_requests=1)
+        checked = [item(i, "familiar") for i in range(1, 72)]
+        run["state"]["buffer"] = checked
+        request = self.store.begin_request(run["id"], "fixture")
+        self.store.end_request(request, "ok")
+        self.collect(run, http=PublicHttp(self.store, run, anonymous_session=True))
+
+        collection = run["state"]["collection"]
+        self.assertEqual(collection["stopped_at"], "request_cap")
+        self.assertNotIn("active", collection)
+        self.assertEqual(
+            set(collection["seen"]), {row["canonical_id"] for row in checked}
+        )
+        self.assertFalse(self.fetched)
+
+    def test_delayed_metadata_access_denial_takes_priority_over_request_cap(self):
+        run = self.run_data(
+            [item(100, "exploratory", platform="bilibili")], platform="bilibili"
+        )
+        run["state"]["buffer"] = [
+            item(i, "familiar", platform="bilibili") for i in range(1, 72)
+        ]
+        worker_pool = Mock(first_error=None)
+        worker_pool.get.side_effect = BudgetExhausted(
+            "Cap reached.", resource="http_requests"
+        )
+
+        def joined(*_):
+            worker_pool.first_error = AccessPaused("Bilibili denied the last request.")
+
+        with patch(
+            "broader_vids.recommendations.collection_batches.SnapshotPool"
+        ) as pool:
+            pool.return_value.__enter__.return_value = worker_pool
+            pool.return_value.__exit__.side_effect = joined
+            with self.assertRaisesRegex(AccessPaused, "denied the last request"):
+                self.collect(run)
+        self.assertNotIn("stopped_at", run["state"]["collection"])
+        self.assertFalse(run["state"]["shortlist"])
+
+    def test_creator_only_cap_leaves_direct_search_and_home_candidates_available(self):
+        from broader_vids.recommendations.collection_policy import (
+            limit_creator_expansion,
+        )
+
+        values = [
+            {
+                "creator_id": creator,
+                "origins": [
+                    {"source": "creator_archive", "seed_search_query": "algebra"}
+                ],
+            }
+            for creator in ("a", "b", "c", "d")
+            for _ in range(6)
+        ]
+        independent = [
+            {
+                "creator_id": "a",
+                "origins": [{"source": "creator_archive"}, {"source": source}],
+            }
+            for source in ("search", "home")
+        ]
+        unseeded = {"creator_id": "e", "origins": [{"source": "creator_archive"}]}
+        result = list(limit_creator_expansion([*values, *independent, unseeded]))
+        self.assertEqual(
+            Counter(row["creator_id"] for row in result[:-2]), {"a": 4, "b": 4, "c": 4}
+        )
+        self.assertEqual(
+            [value["origins"] for value in result[-2:]],
+            [[{"source": "search"}], [{"source": "home"}]],
+        )
 
     def test_relevance_receives_the_selected_part_of_a_bilibili_archive(self):
         from broader_vids.recommendations.relevance_screening import _video
@@ -447,10 +669,76 @@ class CollectionBatchTests(unittest.TestCase):
 
         self.collect(run, refill)
         self.assertEqual(lanes, ["exploratory"])
-        self.assertEqual(len(self.fetched), 200)
+        self.assertEqual(len(self.fetched), 158)
         selected = {value["canonical_id"] for value in run["state"]["buffer"]}
         self.assertEqual(len(selected), 100)
-        self.assertTrue({value["canonical_id"] for value in added[-29:]} <= selected)
+        self.assertTrue({value["canonical_id"] for value in added[29:58]} <= selected)
+        self.assertEqual(
+            run["state"]["collection"]["counts"], {"familiar": 71, "exploratory": 29}
+        )
+
+    def test_refill_preserves_admitted_lanes_in_continuous_and_reloaded_rounds(self):
+        from broader_vids.recommendations.service import enrich_buffer
+
+        for interrupted, offset in ((False, 0), (True, 1000)):
+            with self.subTest(interrupted=interrupted):
+                familiar = [item(offset + i, "familiar") for i in range(1, 71)]
+                exploratory = [item(offset + i, "exploratory") for i in range(100, 129)]
+                run = self.run_data(familiar + exploratory)
+                discovered = item(offset + 71, "familiar")
+                known_ids = {value["canonical_id"] for value in exploratory[:5]}
+
+                def refill(store, value, remaining, save, *, lane):
+                    self.assertEqual(lane, "familiar")
+                    pool = value["state"]["candidate_pool"]
+                    for candidate in pool:
+                        if candidate["canonical_id"] in known_ids:
+                            candidate["origins"].extend(discovered["origins"])
+                    pool.append(discovered)
+                    save()
+                    return True
+
+                if interrupted:
+                    with self.assertRaises(EvidencePending):
+                        self.collect(
+                            run,
+                            refill=Mock(side_effect=EvidencePending("Stop at refill.")),
+                        )
+                    run = self.store.get(run["id"])
+                self.collect(run, refill=refill)
+                state = run["state"]
+                self.assertEqual(len(state["buffer"]), 100)
+                self.assertEqual(
+                    state["collection"]["counts"], {"familiar": 71, "exploratory": 29}
+                )
+                self.assertTrue(all(len(i["origins"]) == 1 for i in state["buffer"]))
+                self.assertEqual(
+                    sum(len(i["origins"]) == 2 for i in state["candidate_pool"]), 5
+                )
+                with patch(
+                    "broader_vids.recommendations.service.screen", wraps=screen
+                ) as rank:
+                    enrich_buffer(
+                        self.store, run, None, lambda: 100, lambda: self.store.save(run)
+                    )
+                self.assertEqual(
+                    sum(len(i["origins"]) == 2 for i in rank.call_args.args[0]), 5
+                )
+                self.assertTrue(all(len(i["origins"]) == 1 for i in state["buffer"]))
+
+    def test_final_missing_slot_only_fetches_a_small_ranked_batch(self):
+        qualified = [item(i, "familiar") for i in range(1, 71)] + [
+            item(i, "exploratory") for i in range(100, 129)
+        ]
+        remaining = [item(i, "familiar", i) for i in range(200, 300)]
+        run = self.run_data(remaining)
+        run["state"]["buffer"] = qualified
+        self.collect(run, http=PublicHttp(self.store, run, anonymous_session=True))
+
+        self.assertEqual(self.store.request_count(run["id"]), 2)
+        self.assertEqual(
+            run["state"]["buffer"][-1]["canonical_id"], remaining[1]["canonical_id"]
+        )
         self.assertEqual(
             run["state"]["collection"]["counts"], {"familiar": 71, "exploratory": 29}
         )
@@ -461,7 +749,9 @@ class CollectionBatchTests(unittest.TestCase):
         values = [item(i + 1, "familiar") for i in range(71)] + [
             item(i + 200, "exploratory") for i in range(29)
         ]
-        run = self.run_data(values, max_requests=20)
+        run = self.run_data(
+            values, max_requests=20, ranking_policy=EXECUTED_QUERY_POLICY
+        )
         with self.assertRaises(BudgetExhausted):
             self.collect(run, http=PublicHttp(self.store, run, anonymous_session=True))
         saved = copy.deepcopy(self.store.get(run["id"]))
@@ -486,8 +776,14 @@ class CollectionBatchTests(unittest.TestCase):
             item(i + 1000, "exploratory") for i in range(10)
         ]
         run = self.run_data(values)
-        with self.assertRaisesRegex(EvidencePending, "0 familiar and 19 exploratory"):
-            self.collect(run)
+
+        def exhausted(*args, **kwargs):
+            self.assertEqual(kwargs["lane"], "exploratory")
+            self.assertEqual(len(self.fetched), 81)
+            return False
+
+        self.collect(run, refill=exhausted)
+        self.assertEqual(run["state"]["collection"]["stopped_at"], "sources_exhausted")
         self.assertEqual(len(run["state"]["buffer"]), 81)
         self.assertEqual(
             run["state"]["collection"]["counts"], {"familiar": 71, "exploratory": 10}
@@ -643,7 +939,9 @@ class CollectionBatchTests(unittest.TestCase):
             item(i + 1000, "exploratory", 100 + i if 109 <= i < 129 or i >= 229 else 0)
             for i in range(329)
         ]
-        run = self.run_data(familiar + exploratory)
+        run = self.run_data(
+            familiar + exploratory, ranking_policy=EXECUTED_QUERY_POLICY
+        )
         with self.assertRaises(BudgetExhausted):
             self.collect(run, http=PublicHttp(self.store, run, anonymous_session=True))
         self.assertEqual(self.store.request_count(run["id"]), 320)

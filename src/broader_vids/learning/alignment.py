@@ -15,6 +15,7 @@ from broader_vids.recommendations.series import long_series
 from broader_vids.recommendations.budgets import model_call_count
 from broader_vids.recommendations.relevance import (
     SCREENING_RELEVANCE_POLICY,
+    SHORTLIST_RELEVANCE_POLICY,
     destination_codes,
     previous_travel_inputs,
     search_intents,
@@ -50,7 +51,16 @@ def fingerprint(item, observation, settings):
     if policy != 1:
         value["mapping_policy_version"] = policy
     if policy >= 3:
-        value["search_intents"] = search_intents(item)
+        value["search_intents"] = search_intents(
+            item,
+            use_executed_query=settings.get("ranking_policy_version", 1)
+            >= SHORTLIST_RELEVANCE_POLICY,
+        )
+    if (
+        settings.get("ranking_policy_version", 1) >= SHORTLIST_RELEVANCE_POLICY
+        and item.get("search_relevance_pending") is True
+    ):
+        value["assessed_relevance_policy"] = SHORTLIST_RELEVANCE_POLICY
     if settings.get("ranking_policy_version", 1) >= 5:
         series = long_series(item)
         if series:
@@ -268,6 +278,8 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
     )
     pending = {}
     has_travel = False
+    ranking_policy = settings.get("ranking_policy_version", 1)
+    shortlist_relevance = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
     for item in state["shortlist"][:35]:
         key = item["canonical_id"]
         observation = state["evidence"].get(key, {})
@@ -283,10 +295,14 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
             and quality is not None
             and quality >= settings.get("quality_threshold", 60)
         )
-        late_search = (
-            settings.get("ranking_policy_version", 1) < SCREENING_RELEVANCE_POLICY
+        late_search = ranking_policy < SCREENING_RELEVANCE_POLICY or (
+            shortlist_relevance and item.get("search_relevance_pending") is True
         )
-        intents = search_intents(item) if relevant_quality and late_search else []
+        intents = (
+            search_intents(item, use_executed_query=shortlist_relevance)
+            if relevant_quality and late_search
+            else []
+        )
         is_travel = relevant_quality and "topics" in observation
         if observation.get("quality") is None or not (
             topics.get("specific")
@@ -407,7 +423,12 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
             "For each video with search_intents, return a search_relevance record. "
             "Each intent is a [topic, query] pair. Return the zero-based indices only "
             "where the assessed content directly addresses the intended search subject. "
-            "Use supplied assessment topics and summary as evidence. Ignore incidental mentions, "
+            + (
+                "Check that the main subject and purpose match both the selected topic and the query that ran. "
+                if shortlist_relevance
+                else ""
+            )
+            + "Use supplied assessment topics and summary as evidence. Ignore incidental mentions, "
             "coincidental song, film or game titles, and shared words with different meanings. "
             "A song called Violent Crimes does not answer a search for a crime investigation. "
             "Return an empty search_matches list when no intent is supported or when uncertain. "

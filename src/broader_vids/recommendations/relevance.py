@@ -7,6 +7,9 @@ from broader_vids.learning.topic_labels import readable_topics
 RELEVANCE_RANKING_POLICY = 6
 SCREENING_RELEVANCE_POLICY = 7
 EXECUTED_QUERY_POLICY = 8
+SHORTLIST_RELEVANCE_POLICY = 9
+RELEVANCE_RESERVE = 15
+CREATOR_SOURCES = frozenset({"creator_archive", "creator_search"})
 DESTINATION_CODES = frozenset(
     """
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ
@@ -31,7 +34,7 @@ def origin_intent(origin, *, use_executed_query=False):
         query = origin.get("query")
         if not use_executed_query or not query:
             query = origin.get("initial_query") or query
-    elif source in ("creator_archive", "creator_search"):
+    elif source in CREATOR_SOURCES:
         query = origin.get("seed_query")
         if use_executed_query:
             query = origin.get("seed_search_query") or query
@@ -45,6 +48,15 @@ def origin_intent(origin, *, use_executed_query=False):
     if source != "search" and not (topic or query):
         return None
     return (topic[:200], (query or "")[:200])
+
+
+def scoped_origins(item):
+    return [
+        origin
+        for origin in item.get("origins", [])
+        if origin.get("source") not in CREATOR_SOURCES
+        or origin_intent(origin, use_executed_query=True) is not None
+    ]
 
 
 def search_intents(item, *, use_executed_query=False):
@@ -72,13 +84,21 @@ def matched_origins(item, intents, matches, *, use_executed_query=False):
     ]
 
 
-def verified_origins(item, *, early=False):
+def verified_origins(item, *, early=False, use_assessed_relevance=False):
     if early and item.get("search_screened") is True:
         return item.get("origins", [])
+    resolve = use_assessed_relevance and item.get("search_relevance_pending") is True
     matches = (
-        [] if early else item.get("interest_alignment", {}).get("search_matches") or []
+        item.get("interest_alignment", {}).get("search_matches") or []
+        if not early or resolve
+        else []
     )
-    return matched_origins(item, search_intents(item), matches)
+    return matched_origins(
+        item,
+        search_intents(item, use_executed_query=use_assessed_relevance),
+        matches,
+        use_executed_query=use_assessed_relevance,
+    )
 
 
 def restore_search_intents(
@@ -95,7 +115,7 @@ def restore_search_intents(
             and "initial_query" not in origin
         )
         or (
-            origin.get("source") in ("creator_archive", "creator_search")
+            origin.get("source") in CREATOR_SOURCES
             and seed_field not in origin
             and origin.get("family_id")
         )
