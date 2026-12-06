@@ -169,6 +169,9 @@ uv run --no-sync broader-vids profile import 'C:\Broader Vids Data\preferences.j
 ```
 
 The import command previews the file unless you include `--apply`.
+On Windows, the preview can correct one copied underscore escape in a folder name.
+It tries the correction only if the folder named before the escape is missing.
+Use the returned `source_path` for `--apply`.
 Export refuses to overwrite an existing file unless you include `--overwrite`.
 Files must use the `.json` extension and fit within 8 MiB.
 Import checks the scoring version, checksum, and parameter uncertainty.
@@ -296,9 +299,10 @@ Blocked completion still returns structured diagnostics and a nonzero exit code.
 
 `onboarding questions` returns the shared question titles, input types, and choice values for the chat host.
 It does not change preferences, configure platforms, open a browser, or run access checks.
-The setup skill uses a blocking question tool when the current host and mode provide one.
-Otherwise it prints the question and all choices in chat and waits for a typed answer.
-Asynchronous cards can close when a chat turn ends.
+The setup skill first uses a blocking question tool if the current host and mode support the requested input.
+For choice questions, it can also show an asynchronous card if the host provides an interruptible wait.
+It keeps the turn active for up to 60 seconds so the user can select an option.
+If the host cannot show a supported card or the wait ends without an answer, setup asks the question in chat.
 The optional `notifications` question applies to first-time setup.
 For a Yes answer, the setup skill collects the topic with `notifications_topic`.
 `onboarding notifications yes --topic-stdin` reads one line from standard input. It saves the topic and enables delivery.

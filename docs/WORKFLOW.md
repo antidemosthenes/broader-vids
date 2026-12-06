@@ -25,7 +25,9 @@ For an existing profile, choose whether to keep or change its preferences.
 Keep preserves the saved preferences and sources. It skips source selection.
 Change lets you choose the starter preset, manual interests, or an import.
 Then choose YouTube, Bilibili, or both as your sources.
-The host uses blocking question controls when available. Otherwise setup asks the same questions in chat.
+Setup shows a choice card when the host can wait for your answer.
+Setup waits up to 60 seconds for a reply to an asynchronous card.
+If the card is unavailable or you miss it, answer the same question in chat.
 Setup waits for each required answer before dependent work.
 After opening Bilibili sign-in, setup asks whether you signed in, need help, or are still signing in.
 Required tools and selected platform access must pass before setup completes.

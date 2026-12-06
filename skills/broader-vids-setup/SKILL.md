@@ -53,10 +53,14 @@ When the runtime is available, run `onboarding questions` to get the question ti
 If the runtime is missing, install it first without selecting platforms or inventing interests.
 Ask one question at a time. Use the returned title and option labels.
 
-Use a blocking question tool that supports the requested input type, if available in the current mode.
-An asynchronous question card can close when the turn ends.
-If only asynchronous questions are available, ask in the final chat reply.
-Use the same chat fallback if the structured tool is unavailable or returns without an answer.
+First use a blocking question tool if the current mode provides one that supports the requested input.
+If it returns without a valid answer, ask the question in the final chat reply.
+For a choice question without a suitable blocking tool, use an asynchronous choice card only if the host also provides an input-interruptible wait tool.
+Open one card with the returned title and all option labels.
+If the host accepts the card and no answer has arrived, wait once for 60 seconds. For `clock.sleep`, set `duration_ms` to 60000.
+Keep this turn active and avoid sending other messages while the card is pending.
+Use any valid answer received, even if the wait ends early or fails.
+If there is still no valid answer, ask the question in the final chat reply.
 For a choice question in chat, show every option and ask the user to reply with their choice.
 For a text question, ask the user to type the requested value in chat.
 The chat reply must contain the question itself. A reference to a card above is insufficient.
@@ -171,12 +175,17 @@ Never infer the choice from a saved or recently exported file.
   For an existing profile, use the Reset skill's preview and confirmation before a fresh start, then restart setup.
   Editing interests alone does not reset learned parameters.
 - **Import preferences:** ask the `import_path` text question before reading a file.
-  Preview with `profile import FILE`, then apply the requested restore with `profile import FILE --apply`.
+  On Windows, suggest **Copy as path** in File Explorer. Remove one matching pair of outer quotes before passing the path to the launcher.
+  Pass the supplied path to `profile import FILE` to preview it.
+  The preview can correct a single copied underscore escape in a Windows path.
+  Use the returned `source_path` in the preview summary and in `profile import FILE --apply`.
+  Continue the requested restore without a separate confirmation for this correction.
   Import accepts format 4 with learning model version 8 and feature version 1. It replaces learned parameters and both manual creator lists, and merges watched video IDs. It creates a recovery file.
   It does not import ratings, recommendation history, or other video history.
   Do not ask for manual interests after a successful import.
 
-If a file is missing or invalid, explain the error and ask `import_path` again.
+If the preview cannot find the file, show the path it tried in a code span and ask for a corrected path.
+If the preference file is invalid, explain the validation error and ask `import_path` again.
 If host permissions block access, keep the supplied path and ask the host to grant access.
 Do not select another file or switch to manual interests without the user's answer.
 
