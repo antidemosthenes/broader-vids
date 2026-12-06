@@ -451,6 +451,18 @@ class MetadataTests(unittest.TestCase):
                     )
                 )
         self.assertIsNone(http.last_receipt)
+        reply = Reply({})
+        reply.seek(0)
+        reply.write(b"\xff")
+        reply.seek(0)
+        http.last_request = None
+        with patch("urllib.request.OpenerDirector.open", return_value=reply):
+            with self.assertRaises(AccessPaused):
+                http.get(reply.geturl())
+        self.assertIsNone(http.last_receipt)
+        self.assertEqual(
+            self.store.requests(http.run["id"])[-1]["outcome"], "unresolved"
+        )
 
     @staticmethod
     def youtube_http(store, run, **options):

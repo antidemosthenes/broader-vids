@@ -37,9 +37,10 @@ from broader_vids import notifications
 from broader_vids.preferences import (
     get_profile,
     interests_match,
+    pending_count,
     pending_videos,
     platform_lock,
-    video_states,
+    screening_states,
 )
 from broader_vids.storage import utc_now
 from broader_vids.policy import Policy
@@ -300,9 +301,8 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
         raise ValueError(
             "The profile changed; start a new run to rescore with the revised profile."
         )
-    pending = pending_videos(store, run["platform"])
     short_ids = {i["canonical_id"] for i in state["shortlist"]}
-    states = video_states(store, run["platform"], identifiers=list(short_ids))
+    states = screening_states(store, run["platform"], short_ids)
     candidates = [
         i
         for i in state["shortlist"]
@@ -344,7 +344,7 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
         else:
             state.pop("relevance_rejections", None)
         return
-    state["pending_at_publication"] = len(pending)
+    state["pending_at_publication"] = pending_count(store, run["platform"])
     state["published_at"] = utc_now()
     from broader_vids.exploration.coverage import record_recommendations
 
@@ -461,10 +461,10 @@ def enrich_buffer(store, run, http, remaining, save, runtime=None):
     limit = inspection_limit(settings)
     active = state.get("shortlist_relevance")
     if active is None:
-        pending_ids = {
-            item["canonical_id"] for item in pending_videos(store, run["platform"])
-        }
         buffer = state["buffer"]
+        states = screening_states(
+            store, run["platform"], (item["canonical_id"] for item in buffer)
+        )
         if check_shortlist:
             admitted = {item["canonical_id"] for item in buffer}
             observed = {
@@ -478,8 +478,12 @@ def enrich_buffer(store, run, http, remaining, save, runtime=None):
             ]
         ranked, rejected = screen(
             buffer,
-            [item for item in buffer if item["canonical_id"] in pending_ids],
-            video_states(store, run["platform"]),
+            [
+                item
+                for item in buffer
+                if states.get(item["canonical_id"], {}).get("pending")
+            ],
+            states,
             settings["profile"],
             state.get("creator_rules"),
             policy_version=CURRENT_SCREENING_POLICY,
@@ -725,8 +729,8 @@ def execute_recommendation(
                             or "Continue the saved discovery round."
                         )
                     )
-                states = video_states(store, run["platform"])
                 discovered = source["state"]["candidates"]
+                states = screening_states(store, run["platform"], discovered)
                 available = [
                     i
                     for i in discovered.values()

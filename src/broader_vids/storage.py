@@ -85,16 +85,18 @@ class Store:
         self.db = sqlite3.connect(self.root / "broader-vids.sqlite3", timeout=5)
         self.db.row_factory = sqlite3.Row
         try:
-            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            version, unversioned_tables = self.db.execute(
+                """SELECT user_version, CASE WHEN user_version=0 THEN EXISTS(
+                SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%') END
+                FROM pragma_user_version"""
+            ).fetchone()
             if version not in (0, 12):
                 raise ValueError(
                     f"Unsupported database version {version}. This release supports fresh profiles and schema 12. Export preferences with the matching older engine before changing versions."
                 )
             self.db.execute("PRAGMA foreign_keys=ON")
             if version == 0:
-                if self.db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
-                ).fetchone():
+                if unversioned_tables:
                     raise ValueError(
                         "Unsupported unversioned database. Use a new profile directory; existing data was not changed."
                     )
@@ -346,7 +348,7 @@ class Store:
                     self.db.executemany(
                         """INSERT INTO discovery_registry VALUES (?,?,?,?,?,?)
                         ON CONFLICT(platform,kind,item_key) DO UPDATE SET payload=excluded.payload,last_seen=excluded.last_seen""",
-                        [
+                        (
                             (
                                 run["platform"],
                                 kind,
@@ -356,7 +358,7 @@ class Store:
                                 now,
                             )
                             for key, value in values.items()
-                        ],
+                        ),
                     )
 
     def events(self, run_id):

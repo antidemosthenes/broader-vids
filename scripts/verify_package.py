@@ -37,10 +37,15 @@ def main(archive_path):
         assert not any(private.intersection(Path(name).parts) for name in names), (
             "Private file in package"
         )
-        for required in ("bin/broader-vids.cjs", "bin/plugin-install.cjs"):
-            assert f"package/{required}" in names, (
-                f"Missing plugin installer: {required}"
-            )
+        for launcher in (
+            "broader-vids",
+            "plugin-install",
+            "runtime-lock",
+            "runtime-storage",
+            "profile-data",
+        ):
+            name = f"package/bin/{launcher}.cjs"
+            assert name in names, f"Missing launcher module: {name}"
         for group in ("core", "evidence", "asr"):
             required = f"package/python/{group}-requirements.txt"
             assert required in names, (
@@ -66,8 +71,11 @@ def main(archive_path):
         ) as wheel:
             packaged = set(wheel.namelist())
             assert not any(
-                "__pycache__" in name or name.endswith(".pyc") for name in packaged
-            )
+                private.intersection(Path(name).parts)
+                or "__pycache__" in name
+                or name.endswith((".pyc", ".sqlite3", ".sqlite3-wal", ".sqlite3-shm"))
+                for name in packaged
+            ), "Private or generated file in wheel"
             for source in (root / "src/broader_vids").rglob("*"):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
@@ -162,6 +170,9 @@ def main(archive_path):
             "broader-vids-reset",
             "broader-vids-clean",
         ):
+            for asset in ("SKILL.md", "agents/openai.yaml"):
+                name = f"package/skills/{skill}/{asset}"
+                assert name in names, f"Missing skill asset: {name}"
             skill_text = (root / "skills" / skill / "SKILL.md").read_text(
                 encoding="utf-8"
             )

@@ -280,7 +280,7 @@ def rank_slate(
         else 0
         for key, details in courses.items()
     }
-    from broader_vids.recommendations.diversity import signature, overlap_count
+    from broader_vids.recommendations.diversity import signature, same_topic
 
     signatures = (
         {
@@ -296,7 +296,7 @@ def rank_slate(
         if policy_version == CURRENT_SCREENING_POLICY
         else {}
     )
-    chosen_signatures = []
+    overlaps = dict.fromkeys(signatures, 0)
     destination_repeats = {
         key: bool(codes & previous_destinations) for key, codes in destinations.items()
     }
@@ -306,12 +306,6 @@ def rank_slate(
         eligible = pool
         repeats = 0
         if policy_version == CURRENT_SCREENING_POLICY:
-            overlaps = {
-                i["canonical_id"]: overlap_count(
-                    signatures[i["canonical_id"]], chosen_signatures
-                )
-                for i in eligible
-            }
             priority = min(
                 (destination_repeats.get(key, False), count)
                 for key, count in overlaps.items()
@@ -482,8 +476,12 @@ def rank_slate(
                 ),
             }
         )
-        if policy_version == CURRENT_SCREENING_POLICY:
-            chosen_signatures.append(signatures[chosen["canonical_id"]])
-        creators[chosen.get("creator_id") or chosen["canonical_id"]] += 1
+        chosen_key = chosen["canonical_id"]
+        creators[chosen.get("creator_id") or chosen_key] += 1
         pool.remove(chosen)
+        if overlaps:
+            del overlaps[chosen_key]
+            if len(slate) < 10:
+                for key in overlaps:
+                    overlaps[key] += same_topic(signatures[key], signatures[chosen_key])
     return slate

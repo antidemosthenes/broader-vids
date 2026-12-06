@@ -7,13 +7,32 @@ import sys
 import json
 
 
+WINDOWS_LAUNCH_DENIED = "Broader Vids worker: access denied when starting the command."
+WINDOWS_LAUNCH_MISSING = (
+    "Broader Vids worker: executable missing when starting the command."
+)
+
+
 class ProcessCleanupError(PermissionError):
+    pass
+
+
+class CommandLaunchDenied(PermissionError):
+    pass
+
+
+class CommandLaunchNotFound(FileNotFoundError):
     pass
 
 
 def start_owned(command, **options):
     if os.name != "nt":
-        return subprocess.Popen(command, **{**options, "start_new_session": True})
+        try:
+            return subprocess.Popen(command, **{**options, "start_new_session": True})
+        except PermissionError as error:
+            raise CommandLaunchDenied(str(error)) from error
+        except FileNotFoundError as error:
+            raise CommandLaunchNotFound(str(error)) from error
     from broader_vids.windows_job import WindowsJob
 
     scope = WindowsJob()
@@ -141,4 +160,10 @@ def run_bounded(command, *, timeout, input=None, env=None, cwd=None, cancelled=N
             if len(raw) > 4 * 1024 * 1024:
                 raise OSError("The worker log exceeded its 4 MiB limit.")
             outputs.append(raw.decode("utf-8", errors="replace"))
+    if os.name == "nt" and process.returncode == 1 and not outputs[0]:
+        message = outputs[1].strip()
+        if message == WINDOWS_LAUNCH_DENIED:
+            raise CommandLaunchDenied(message)
+        if message == WINDOWS_LAUNCH_MISSING:
+            raise CommandLaunchNotFound(message)
     return subprocess.CompletedProcess(command, process.returncode, *outputs)

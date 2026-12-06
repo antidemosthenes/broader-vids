@@ -41,7 +41,7 @@ class RunFailureTests(unittest.TestCase):
         )
         with (
             patch(
-                "broader_vids.evidence.assessment.shutil.which", return_value="codex"
+                "broader_vids.evidence.assessment.codex_command", return_value=["codex"]
             ),
             patch(
                 "broader_vids.evidence.assessment.run_bounded",
@@ -75,7 +75,7 @@ class RunFailureTests(unittest.TestCase):
         )
         with (
             patch(
-                "broader_vids.evidence.assessment.shutil.which", return_value="codex"
+                "broader_vids.evidence.assessment.codex_command", return_value=["codex"]
             ),
             patch(
                 "broader_vids.evidence.assessment.run_bounded",

@@ -27,6 +27,7 @@ from broader_vids.preflight import (
     DIMENSIONS,
 )
 from broader_vids.preflight_checks import bilibili_check, chatgpt_check, inspect
+from broader_vids.processes import CommandLaunchDenied, CommandLaunchNotFound
 from broader_vids.recommendations.batch import create_batch
 from broader_vids.recommendations.service import create_recommendation
 from broader_vids.storage import Store, utc_now
@@ -931,17 +932,36 @@ class AccessCheckTests(unittest.TestCase):
 
     def test_chatgpt_only_login_and_timeout_without_credential_exposure(self):
         with (
-            patch("broader_vids.preflight_checks.shutil.which", return_value="codex"),
+            patch(
+                "broader_vids.preflight_checks.codex_command", return_value=["codex"]
+            ),
             patch("broader_vids.preflight_checks.run_bounded") as run,
         ):
-            for text, expected in (
-                ("Logged in using ChatGPT", "available"),
-                ("Logged in using an API key", "missing"),
+            for code, text, expected in (
+                (0, "Logged in using ChatGPT", "available"),
+                (0, "API key configured - masked", "missing"),
+                (1, "Not logged in", "missing"),
+                (1, "Error checking login status: access denied", "unverified"),
             ):
-                run.return_value = subprocess.CompletedProcess([], 0, "", text)
+                run.return_value = subprocess.CompletedProcess([], code, "", text)
                 self.assertEqual(chatgpt_check()["status"], expected)
             run.side_effect = subprocess.TimeoutExpired("codex", 5)
             self.assertEqual(chatgpt_check()["status"], "unverified")
+            run.side_effect = CommandLaunchDenied("Access denied")
+            blocked = chatgpt_check()
+            self.assertEqual(blocked["status"], "unusable")
+            self.assertIn("permission to start", blocked["remedy"])
+            run.side_effect = PermissionError("Cannot create a temporary file")
+            self.assertEqual(chatgpt_check()["status"], "unverified")
+            run.side_effect = FileNotFoundError("No usable temporary directory")
+            self.assertEqual(chatgpt_check()["status"], "unverified")
+            run.side_effect = CommandLaunchNotFound(
+                "Executable removed after resolution"
+            )
+            missing = chatgpt_check()
+            self.assertEqual(missing["status"], "missing")
+            self.assertIn("Omit an old desktop path", missing["remedy"])
+            self.assertIn("install Codex CLI and add it to PATH", missing["remedy"])
             self.assertNotIn("OPENAI_API_KEY", run.call_args.kwargs["env"])
 
     def test_platform_specific_and_requested_asr_requirements(self):

@@ -68,14 +68,12 @@ def create_discovery(
     bank = load_bank(bank_path)
     bank_hash = POLICY_ID if hierarchical else bank["sha256"]
     if round_number is None:
-        previous = [
-            r
-            for r in store.list_runs()
-            if r["platform"] == platform
-            and r["settings"].get("kind") == "discovery"
-            and r["settings"].get("bank_sha256") == bank_hash
-        ]
-        round_number = max((r["settings"]["round"] for r in previous), default=-1) + 1
+        round_number = store.db.execute(
+            """SELECT COALESCE(MAX(json_extract(settings,'$.round')), -1) + 1
+            FROM runs WHERE json_extract(settings,'$.kind')='discovery'
+            AND platform=? AND json_extract(settings,'$.bank_sha256')=?""",
+            (platform, bank_hash),
+        ).fetchone()[0]
     if type(round_number) is not int or round_number < 0:
         raise ValueError("Discovery round must be a nonnegative integer.")
     plan = [] if hierarchical else query_plan(bank, platform, round_number)
@@ -499,17 +497,20 @@ def execute_discovery(
 
 def discovery_checks(store, run):
     state = run["state"]
-    requests = {r["id"]: r for r in store.requests(run["id"]) if r["outcome"] == "ok"}
+    receipts = {}
+    for row in store.db.execute(
+        "SELECT id,detail FROM requests WHERE run_id=? AND outcome='ok'", (run["id"],)
+    ):
+        try:
+            receipts[row["id"]] = json.loads(row["detail"])
+        except json.JSONDecodeError:
+            continue
     verified = set()
     sources, intents, families = set(), set(), set()
     for identifier, item in state["candidates"].items():
         for origin in item["origins"]:
             receipt = origin.get("receipt") or {}
-            request = requests.get(receipt.get("request_id"))
-            try:
-                logged = json.loads(request["detail"]) if request else None
-            except json.JSONDecodeError:
-                logged = None
+            logged = receipts.get(receipt.get("request_id"))
             if (
                 not logged
                 or logged != receipt

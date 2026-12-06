@@ -271,6 +271,10 @@ Keep an export outside the target directory if you want to restore its learned p
 
 ## Guided setup and preflight
 
+In the ChatGPT desktop app, use **Codex → Work in → This computer** for setup and later use.
+Start a local chat if the current chat runs in the cloud.
+See [Codex environments](https://learn.chatgpt.com/docs/environments/modes).
+
 The installed setup skill introduces the plugin and records your platform choice.
 An existing profile without onboarding metadata receives this introduction once.
 Its interests, ratings, and learned weights remain intact.
@@ -292,13 +296,14 @@ Blocked completion still returns structured diagnostics and a nonzero exit code.
 
 `onboarding questions` returns the shared question titles, input types, and choice values for the chat host.
 It does not change preferences, configure platforms, open a browser, or run access checks.
-The setup skill uses those definitions with an available user-question tool.
+The setup skill uses a blocking question tool when the current host and mode provide one.
+Otherwise it prints the question and all choices in chat and waits for a typed answer.
+Asynchronous cards can close when a chat turn ends.
 The optional `notifications` question applies to first-time setup.
 For a Yes answer, the setup skill collects the topic with `notifications_topic`.
 `onboarding notifications yes --topic-stdin` reads one line from standard input. It saves the topic and enables delivery.
 `onboarding notifications no` declines delivery during setup. If the question is unanswered, completion uses the saved delivery setting.
 Free-text questions also collect interests, an import-file path, or sign-in troubleshooting details.
-A host without suitable question controls uses text questions.
 Configure the platform before completion.
 Import preferences or set interests before completion.
 Complete Bilibili sign-in when the selected platforms include Bilibili.
@@ -1280,11 +1285,24 @@ The temporary directory must also avoid these characters.
 The profile and runtime stay in the selected data directory.
 
 `setup --check` returns runtime identity and access diagnostics without installing packages or changing profile data.
-It uses a temporary launcher lease to prevent concurrent runtime repair. The launcher directory can remain afterward.
+When an interpreter exists, the check uses a temporary launcher lease to prevent concurrent runtime repair.
+It can report a missing runtime before the data directory exists.
 Run it in the host conversation where setup failed, with the same directory and permissions.
 It reports the selected path, configured backend, executable-link status, resolved prefixes, and configuration access errors.
-A runtime check does not verify dependencies or complete onboarding.
-If the host reports `EPERM` or `EACCES`, request its normal access to that path and retry there.
+For Codex, the check reports the executable version separately from runtime status.
+On Windows, it uses a native executable or the installed npm entry point.
+If PATH has no CLI, it can inspect the running Windows desktop app for its bundled executable.
+A successful desktop result gives the path for `BROADER_VIDS_CODEX_EXE`.
+Set this variable in the launcher process environment to use the bundled CLI for setup and recommendations.
+An app update can change the path. Run the check without the old process variable to find the current executable.
+The version check does not verify sign-in.
+If UV starts but fails, use its error output and the reported setup stage to identify the cause.
+If setup reports `EPERM` or `EACCES`, check the reported operation and path.
+If the session can request access, request access to the reported path or executable.
+Retry setup with the same directory after the host grants access.
+Some ChatGPT Work sessions have no filesystem approval option.
+If the Work session blocks setup, follow [Guided setup and preflight](#guided-setup-and-preflight) to start a local chat.
+Check the selected data directory and Codex CLI access in the new chat before installation.
 Do not disable sandboxing, change ACLs, or move the profile automatically.
 
 Finish active recommendations and Bilibili browser operations before setup.

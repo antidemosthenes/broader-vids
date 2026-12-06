@@ -73,8 +73,13 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
   const executable = path.join(runtime, 'Scripts', 'python.exe');
   const receipt = path.join(runtime, 'broader-vids-build.json');
   const profile = path.join(directory, 'profile with #! and spaces');
+  const deniedProfile = path.join(directory, 'fresh denied profile');
+  const codex = path.join(directory, 'codex.exe');
+  let desktopApp;
   const calls = [];
   let failNextPip = false;
+  let failCreation = false;
+  let denyInterpreterLaunch = false;
   let failRuntimeProbe = false;
   let unreadableConfiguration = false;
   let inaccessibleConfiguration = false;
@@ -82,12 +87,14 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
   let foreignRuntimeIdentity = false;
   let requiresLinkedRuntime = false;
   let linkedRuntime = false;
+  let missingLinkedTarget = false;
   let refuseRuntimeLinks = false;
   let linkedRuntimeDirectory = false;
   let linkedConfiguration = false;
   const uv = (args) => {
     calls.push({ command: 'uv', args });
     if (args[0] === 'venv' || (args[0] === 'run' && args.includes('venv'))) {
+      if (failCreation) return { status: 1 };
       fs.mkdirSync(path.dirname(executable), { recursive: true });
       linkedRuntime = args.includes('--symlinks') && !refuseRuntimeLinks;
       fs.writeFileSync(executable, 'fake python executable');
@@ -101,6 +108,22 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     return { status: 0 };
   };
   const spawnSync = (command, args, options) => {
+    if (desktopApp && path.win32.basename(command) === 'powershell.exe') {
+      assert.ok(args.includes('-NoProfile'));
+      return { status: 0, stdout: desktopApp + '\n' };
+    }
+    const desktopExe = desktopApp
+      ? path.win32.join(path.win32.dirname(desktopApp), 'resources', 'codex.exe')
+      : undefined;
+    if (command === codex || command === desktopExe) {
+      assert.deepEqual(Array.from(args), ['--version']);
+      assert.equal(options.shell, false);
+      return {
+        status: 0,
+        stdout: 'Startup warning\ncodex-cli 0.1.0\n',
+        stderr: 'Access denied cleaning a temporary directory',
+      };
+    }
     if (command === 'uv' || command === executable) {
       for (const name of ['PYTHONHOME', 'PYTHONPATH', '__PYVENV_LAUNCHER__', 'UV_INTERNAL__PYTHONHOME']) {
         assert.equal(options.env[name], undefined);
@@ -109,6 +132,8 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     if (command === 'uv') return uv(args);
     if (command === executable && args[0] === '-I') {
       calls.push({ command, args });
+      if (denyInterpreterLaunch)
+        return { error: Object.assign(new Error('Access denied'), { code: 'EPERM', syscall: 'spawnSync', path: executable }) };
       const launcher = path.join(profile, '.launcher');
       if (!fs.existsSync(path.join(launcher, 'setup.json'))) {
         assert.equal(fs.readdirSync(launcher).filter((name) => name.endsWith('.use.json')).length, 1);
@@ -128,6 +153,20 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
   const stderr = [];
   const fakeRequire = (file) => {
     if (file === 'node:child_process') return { spawnSync };
+    if (file === './plugin-install.cjs') return { resolveCodex: () => {
+      if (desktopApp) throw new Error('Codex is missing from PATH');
+      return [codex, []];
+    } };
+    if (file === './runtime-lock.cjs') {
+      const locks = createRequire(entrypoint)(file);
+      return { ...locks, withSetup: (root, task) => {
+        if (root === deniedProfile)
+          throw Object.assign(new Error('Access denied'), {
+            code: 'EPERM', syscall: 'mkdir', path: path.join(root, '.launcher'),
+          });
+        return locks.withSetup(root, task);
+      } };
+    }
     return createRequire(entrypoint)(file);
   };
   const source = fs.readFileSync(path.resolve(__dirname, '../bin/broader-vids.cjs'), 'utf8');
@@ -135,7 +174,9 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     const module = { exports: {} };
     const localRequire = (file) => {
       if (file === 'node:child_process') return { spawnSync };
-      if (file === 'node:fs') return { ...fs, lstatSync: (target, ...args) => {
+      if (file === 'node:fs') return { ...fs, existsSync: (target) =>
+        !(missingLinkedTarget && target === executable) && fs.existsSync(target),
+      lstatSync: (target, ...args) => {
         const value = fs.lstatSync(target, ...args);
         if (target === executable) value.isSymbolicLink = () => linkedRuntime;
         if (target === runtime) value.isSymbolicLink = () => linkedRuntimeDirectory;
@@ -149,8 +190,11 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
         }
         return entries;
       }, statSync: (target, ...args) => {
+        if (missingLinkedTarget && target === executable) {
+          throw Object.assign(new Error('Link target is missing'), { code: 'ENOENT' });
+        }
         if (inaccessibleConfiguration && target === path.join(runtime, 'pyvenv.cfg')) {
-          throw Object.assign(new Error('Access denied'), { code: 'EACCES' });
+          throw Object.assign(new Error('Access denied'), { code: 'EACCES', syscall: 'stat', path: target });
         }
         return fs.statSync(target, ...args);
       }, realpathSync: (target) => {
@@ -200,6 +244,47 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     assert.throws(() => main(['setup', '--data-dir', semicolonProfile]), /semicolon/);
     assert.equal(fs.existsSync(semicolonProfile), false);
 
+    const checkedCold = loadMain(['setup', '--check', '--data-dir', deniedProfile], { cli: true });
+    assert.equal(checkedCold.process.exitCode, 2);
+    const coldCheck = JSON.parse(output.pop());
+    assert.equal(coldCheck.data_directory, deniedProfile);
+    assert.equal(coldCheck.status, 'missing');
+    assert.equal(coldCheck.codex_cli.version, 'codex-cli 0.1.0');
+    assert.equal(fs.existsSync(deniedProfile), false);
+    for (const version of ['26.1201.5006.0', '26.1210.1000.0']) {
+      const folder = `C:\\Program Files\\WindowsApps\\OpenAI.Codex_${version}_x64__2p2nqsd0c76g0\\app`;
+      desktopApp = folder + '\\ChatGPT.exe';
+      loadMain(['setup', '--check', '--data-dir', deniedProfile], { cli: true });
+      const { codex_cli: reported } = JSON.parse(output.pop());
+      assert.equal(reported.source, 'desktop');
+      assert.equal(reported.path, folder + '\\resources\\codex.exe');
+      assert.equal(reported.version, 'codex-cli 0.1.0');
+      assert.equal(fs.existsSync(deniedProfile), false);
+    }
+    desktopApp = undefined;
+
+    const denied = loadMain(['setup', '--evidence', '--data-dir', deniedProfile], { cli: true });
+    assert.equal(denied.process.exitCode, 2);
+    const deniedReport = JSON.parse(output.pop());
+    assert.equal(deniedReport.status, 'blocked');
+    assert.equal(deniedReport.data_directory, deniedProfile);
+    assert.equal(deniedReport.checks.runtime.code, 'EPERM');
+    assert.equal(deniedReport.checks.runtime.path, path.join(deniedProfile, '.launcher'));
+    assert.equal(deniedReport.checks.runtime.operation, 'mkdir');
+    assert.deepEqual(calls, []);
+    assert.equal(fs.existsSync(deniedProfile), false);
+
+    failCreation = true;
+    const failedCreation = loadMain(['setup', '--evidence', '--data-dir', profile], { cli: true });
+    const creationError = JSON.parse(output.pop());
+    assert.equal(failedCreation.process.exitCode, 1);
+    assert.equal(creationError.data_directory, profile);
+    assert.equal(creationError.checks.runtime.stage, 'create_runtime');
+    assert.equal(creationError.checks.runtime.exit_code, 1);
+    assert.equal(creationError.checks.runtime.code, undefined);
+    assert.equal(fs.existsSync(path.join(profile, '.launcher', 'setup.json')), false);
+    failCreation = false;
+
     main(['setup', '--evidence', '--data-dir', profile]);
     const wheelInstall = calls.find((call) => call.command === 'uv' && call.args.includes('--reinstall'));
     const installedWheelURL = wheelInstall.args.at(-1);
@@ -241,14 +326,29 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     resolvedSandboxPrefix = undefined;
     inaccessibleConfiguration = true;
     calls.length = 0;
-    main(['--data-dir', profile, 'setup', '--check']);
+    const checkedAccess = loadMain(['--data-dir', profile, 'setup', '--check'], { cli: true });
     const inaccessible = JSON.parse(output.pop());
-    assert.equal(inaccessible.status, 'unusable');
-    assert.match(inaccessible.reason, /EACCES/);
+    assert.equal(checkedAccess.process.exitCode, 2);
+    assert.equal(inaccessible.status, 'blocked');
+    assert.equal(inaccessible.codex_cli.version, 'codex-cli 0.1.0');
+    assert.equal(inaccessible.checks.runtime.code, 'EACCES');
+    assert.equal(inaccessible.checks.runtime.path, path.join(runtime, 'pyvenv.cfg'));
     assert.deepEqual(calls, []);
     assert.deepEqual(fs.readdirSync(path.join(profile, '.launcher')), []);
     assert.equal(fs.existsSync(receipt), true);
     inaccessibleConfiguration = false;
+
+    denyInterpreterLaunch = true;
+    const deniedLaunch = loadMain(['--data-dir', profile, 'setup'], { cli: true });
+    const launchError = JSON.parse(output.pop());
+    assert.equal(deniedLaunch.process.exitCode, 2);
+    assert.equal(launchError.checks.runtime.path, executable);
+    assert.match(launchError.checks.runtime.remedy, /start the reported executable/);
+    assert.deepEqual(calls.map((call) => call.command), [executable]);
+    assert.equal(fs.existsSync(executable), true);
+    assert.equal(fs.existsSync(receipt), true);
+    assert.deepEqual(fs.readdirSync(path.join(profile, '.launcher')), []);
+    denyInterpreterLaunch = false;
 
     requiresLinkedRuntime = true;
     calls.length = 0;
@@ -260,6 +360,10 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     assert.equal(linkedRuntime, true);
     main(['--data-dir', profile, 'setup', '--check']);
     assert.equal(JSON.parse(output.pop()).executable_linked, true);
+    missingLinkedTarget = true;
+    main(['--data-dir', profile, 'setup', '--check']);
+    assert.equal(JSON.parse(output.pop()).status, 'missing');
+    missingLinkedTarget = false;
     refuseRuntimeLinks = true;
     linkedRuntime = false;
     calls.length = 0;
@@ -454,7 +558,12 @@ test('runtime leases permit parallel readers and reject setup until they finish'
       for (const command of [['recommend'], ['setup', '--check']]) {
         const response = spawnSync(process.execPath, [path.resolve(__dirname, '../bin/broader-vids.cjs'), '--data-dir', directory, ...command], { encoding: 'utf8' });
         assert.equal(response.status, 2);
-        assert.equal(JSON.parse(response.stdout).checks.runtime.status, 'busy');
+        const report = JSON.parse(response.stdout);
+        assert.equal(report.checks.runtime.status, 'busy');
+        if (command[0] === 'setup') {
+          assert.equal(report.data_directory, directory);
+          assert.ok(report.codex_cli.status);
+        }
       }
     });
     assert.throws(() => withSetup(directory, () => { throw Error('Failed install'); }), /Failed install/);
@@ -488,7 +597,11 @@ test('failed UV launch releases the installation lock', () => {
     const receipt = path.join(runtime, 'broader-vids-build.json');
     fs.writeFileSync(receipt, JSON.stringify({ version: 1, wheel_sha256: 'old receipt' }));
     const result = spawnSync(process.execPath, [path.join(fakePlugin, 'bin', 'broader-vids.cjs'), '--data-dir', directory, 'setup'], { encoding: 'utf8', env });
-    assert.match(result.stderr, /Could not launch uv/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.data_directory, directory);
+    assert.equal(report.checks.runtime.code, 'ENOENT');
+    assert.equal(report.checks.runtime.stage, 'create_runtime');
+    assert.match(report.checks.runtime.reason, /Could not launch uv/);
     assert.equal(fs.existsSync(receipt), false);
     assert.notEqual(result.status, 0);
     assert.equal(fs.existsSync(path.join(directory, '.launcher', 'setup.json')), false);
@@ -561,6 +674,11 @@ test('npm installer resolves Windows native and npm-provided Codex without shell
     const executable = path.join(directory, 'codex.exe');
     fs.writeFileSync(executable, 'fixture');
     assert.deepEqual(resolveCodex(env, 'win32'), [executable, []]);
+    const configured = 'D:\\Bundled Codex\\codex.exe';
+    env.BROADER_VIDS_CODEX_EXE = configured;
+    assert.deepEqual(resolveCodex(env, 'win32'), [configured, []]);
+    env.BROADER_VIDS_CODEX_EXE = 'codex.ps1';
+    assert.throws(() => resolveCodex(env, 'win32'), { code: 'INVALID_CODEX_EXECUTABLE' });
     assert.deepEqual(resolveCodex(env, 'linux'), ['codex', []]);
   } finally {
     assert.ok(path.basename(directory).startsWith('broader-vids-codex-'));

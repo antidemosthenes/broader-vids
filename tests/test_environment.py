@@ -1,6 +1,8 @@
 from contextlib import redirect_stdout
 import io
 import json
+from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +12,52 @@ from broader_vids.evidence.media import EvidencePending
 
 
 class EnvironmentCheckTests(unittest.TestCase):
+    def test_windows_codex_resolution_prefers_native_then_uses_the_npm_entry_point(
+        self,
+    ):
+        from broader_vids.codex_cli import codex_command
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            npm = root / "npm path"
+            native = root / "native"
+            script = npm / "node_modules/@openai/codex/bin/codex.js"
+            script.parent.mkdir(parents=True)
+            script.touch()
+            (npm / "codex.ps1").touch()
+            native.mkdir()
+            executable = native / "codex.exe"
+            executable.touch()
+
+            with (
+                patch("broader_vids.codex_cli._WINDOWS", True),
+                patch(
+                    "broader_vids.codex_cli.os.get_exec_path",
+                    return_value=[f'"{npm}"', str(native)],
+                ),
+                patch(
+                    "broader_vids.codex_cli.shutil.which", return_value="node.exe"
+                ) as which,
+            ):
+                self.assertEqual(codex_command(), [str(executable)])
+                which.assert_not_called()
+                configured = r"D:\Bundled Codex\codex.exe"
+                with patch.dict(os.environ, BROADER_VIDS_CODEX_EXE=configured):
+                    with patch.object(Path, "stat"):
+                        self.assertEqual(codex_command(), [configured])
+                    with patch.object(Path, "stat", side_effect=PermissionError):
+                        self.assertEqual(codex_command(), [configured])
+                    with patch.object(Path, "stat", side_effect=FileNotFoundError):
+                        with self.assertRaises(FileNotFoundError):
+                            codex_command()
+                with patch.dict(os.environ, BROADER_VIDS_CODEX_EXE="codex.ps1"):
+                    with self.assertRaisesRegex(ValueError, "full path"):
+                        codex_command()
+                executable.unlink()
+                self.assertEqual(codex_command(), ["node.exe", str(script)])
+                script.unlink()
+                self.assertIsNone(codex_command())
+
     def check(self, version, ffmpeg_error=None, missing_tool=None):
         def executable_version(executable, argument):
             if executable == "/tools/uv":
@@ -22,6 +70,10 @@ class EnvironmentCheckTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as directory,
+            patch(
+                "broader_vids.cli.environment.codex_command",
+                return_value=None if missing_tool == "codex" else ["/tools/codex"],
+            ),
             patch(
                 "broader_vids.cli.environment.shutil.which",
                 side_effect=lambda name: None

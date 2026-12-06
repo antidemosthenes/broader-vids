@@ -15,6 +15,7 @@ from broader_vids.evidence.service import (
 from broader_vids.evidence.media import EvidencePending, public_error
 from broader_vids.evidence.failures import failure_details, save_failure
 from broader_vids.policy import Policy
+from broader_vids.codex_cli import MISSING_CODEX_REMEDY, codex_command
 from broader_vids.worker_context import resolve_worker_settings, worker_runner
 from broader_vids.evidence.scoring import (
     RUBRIC_VERSION,
@@ -22,7 +23,7 @@ from broader_vids.evidence.scoring import (
     adjusted_quality,
 )
 from broader_vids.storage import utc_now
-from broader_vids.processes import run_bounded
+from broader_vids.processes import CommandLaunchNotFound, run_bounded
 from broader_vids.recommendations.originality import context_identity
 
 
@@ -328,11 +329,16 @@ def run_codex(
     model, effort = resolve_worker_settings(model, effort)
     deadline = time.monotonic() + timeout
     output_path.unlink(missing_ok=True)
-    executable = shutil.which("codex")
-    if not executable:
+    try:
+        prefix = codex_command()
+    except FileNotFoundError as error:
         raise EvidencePending(
-            "The official Codex CLI is unavailable.", scope="run", category="setup"
-        )
+            MISSING_CODEX_REMEDY, scope="run", category="setup"
+        ) from error
+    except (OSError, ValueError) as error:
+        raise EvidencePending(str(error), scope="run", category="setup") from error
+    if not prefix:
+        raise EvidencePending(MISSING_CODEX_REMEDY, scope="run", category="setup")
     environment = os.environ.copy()
     for name in (
         "OPENAI_API_KEY",
@@ -341,12 +347,17 @@ def run_codex(
         "OPENAI_API_BASE",
     ):
         environment.pop(name, None)
-    status = run_bounded(
-        [executable, "login", "status"],
-        env=environment,
-        timeout=min(20, timeout),
-        cancelled=cancelled,
-    )
+    try:
+        status = run_bounded(
+            [*prefix, "login", "status"],
+            env=environment,
+            timeout=min(20, timeout),
+            cancelled=cancelled,
+        )
+    except CommandLaunchNotFound as error:
+        raise EvidencePending(
+            MISSING_CODEX_REMEDY, scope="run", category="setup"
+        ) from error
     if (
         status.returncode
         or "Logged in using ChatGPT" not in status.stdout + status.stderr
@@ -357,7 +368,7 @@ def run_codex(
             category="authentication",
         )
     command = [
-        executable,
+        *prefix,
         "exec",
         "--model",
         model,
@@ -410,6 +421,10 @@ def run_codex(
             timeout=max(0.1, deadline - time.monotonic()),
             cancelled=cancelled,
         )
+    except CommandLaunchNotFound as error:
+        raise EvidencePending(
+            MISSING_CODEX_REMEDY, scope="run", category="setup"
+        ) from error
     except (OSError, subprocess.TimeoutExpired, InterruptedError) as error:
         capture(from_jsonl(getattr(error, "output", "") or ""))
         atomic_json(

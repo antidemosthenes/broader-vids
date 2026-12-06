@@ -98,12 +98,13 @@ def start_calibration(store, size=30, seed=42, new=False):
             *run["state"].get("buffer", []),
         ]:
             items.setdefault(item["canonical_id"], item)
-    rated = {
-        r[0]
-        for r in store.db.execute(
-            "SELECT DISTINCT canonical_id FROM user_actions WHERE action='feedback'"
-        )
-    }
+    for (key,) in store.db.execute(
+        """SELECT value FROM json_each(?) WHERE
+        EXISTS (SELECT 1 FROM calibration_items WHERE canonical_id=value)
+        OR EXISTS (SELECT 1 FROM user_actions WHERE canonical_id=value AND action='feedback')""",
+        (json.dumps(list(items)),),
+    ):
+        del items[key]
     existing_creators = set()
     source = source_data(store)
     for rating in [*source["ratings"], *source.get("details", [])]:
@@ -114,16 +115,14 @@ def start_calibration(store, size=30, seed=42, new=False):
     latest_metadata = {
         row["canonical_id"]: json.loads(row["payload"])
         for row in store.db.execute(
-            "SELECT canonical_id,payload FROM engagement_snapshots"
+            "SELECT canonical_id,payload FROM engagement_snapshots WHERE canonical_id IN "
+            "(SELECT value FROM json_each(?))",
+            (json.dumps(list(items)),),
         )
     }
-    for run in store.iter_runs(kind="evidence"):
+    for run in store.iter_runs(kind="evidence", identities=items):
         key = run["settings"]["identity"]["canonical_id"]
-        if (
-            key in rated
-            or key not in items
-            or "augmented" not in run["state"]["assessments"]
-        ):
+        if "augmented" not in run["state"]["assessments"]:
             continue
         try:
             observation = cached_quality(store, run["id"])
@@ -231,15 +230,14 @@ def start_calibration(store, size=30, seed=42, new=False):
             "SELECT 1 FROM calibration_items WHERE released=0 LIMIT 1"
         ).fetchone():
             return calibration_list(store)
-        if any(
-            store.db.execute(
-                "SELECT 1 FROM user_actions WHERE canonical_id=? AND action='feedback' LIMIT 1",
-                (key,),
-            ).fetchone()
-            for key in seen
-        ):
+        if store.db.execute(
+            """SELECT 1 FROM json_each(?) WHERE
+            EXISTS (SELECT 1 FROM user_actions WHERE canonical_id=value AND action='feedback')
+            OR EXISTS (SELECT 1 FROM calibration_items WHERE canonical_id=value) LIMIT 1""",
+            (json.dumps(sorted(seen)),),
+        ).fetchone():
             raise ValueError(
-                "Feedback arrived during cohort selection; retry to keep holdout labels unseen."
+                "Feedback or calibration examples changed during cohort selection. Retry with the current history."
             )
         after_action = store.db.execute(
             "SELECT COALESCE(MAX(id),0) FROM user_actions"

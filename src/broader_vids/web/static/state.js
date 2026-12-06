@@ -17,7 +17,6 @@ export const state = {
   data: { runs: {}, videos: {}, pending_items: {}, pending: {} },
   calibration: [],
   exclusions: { creators: {}, tags: {}, bilibili_sync: {} },
-  learning: null,
   selected: new Map(),
   scrolls: new Map(),
   inspectorScrolls: new Map(),

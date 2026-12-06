@@ -27,6 +27,9 @@ The engine runs recommendation rounds when the user requests them.
 
 ## Select the engine and state
 
+If the current chat runs in the cloud, direct the user to **Codex → Work in → This computer** in the ChatGPT desktop app.
+Run recommendations from the local chat.
+
 Invoke `node <absolute-plugin-root>/bin/broader-vids.cjs`.
 Use the setup skill when the runtime is missing or onboarding is incomplete.
 Setup installs the engine outside the plugin.
@@ -53,6 +56,10 @@ Use `preflight` when the user requests diagnostics without recommendations.
 For `setup_required`, use the [setup skill](../broader-vids-setup/SKILL.md).
 Continue the original recommendation request after successful setup.
 For `blocked`, explain each failed requirement and its repair instruction.
+If Windows reports a missing Codex CLI, run `setup --check` with the same data directory.
+If a previous desktop path is unavailable, omit it from the check.
+If the desktop CLI check succeeds, use its path as `BROADER_VIDS_CODEX_EXE` for this request.
+Follow the setup skill to handle path changes after an app update.
 Do not downgrade both platforms to one without the user's instruction.
 Optional warnings do not block recommendations.
 Routine checks do not repeat the first-time introduction.

@@ -222,7 +222,11 @@ function clearInterpreterEntries(runtime) {
   }
 }
 
-function checkRuntime(runtime, executable) {
+function accessDenied(error) {
+  return ["EACCES", "EPERM", "EROFS"].includes(error?.code);
+}
+
+function checkRuntime(runtime, executable, { probe = true } = {}) {
   const report = {
     version: 1,
     runtime,
@@ -235,10 +239,12 @@ function checkRuntime(runtime, executable) {
   let expectedIdentity;
   try {
     report.executable_linked = fs.lstatSync(executable).isSymbolicLink();
+    if (report.executable_linked) fs.statSync(executable);
     fs.statSync(path.join(runtime, "pyvenv.cfg"));
     const entry = fs.statSync(runtime, { bigint: true });
     expectedIdentity = [entry.dev.toString(), entry.ino.toString()];
   } catch (error) {
+    if (accessDenied(error)) throw error;
     if (error.code === "ENOENT")
       return {
         ...report,
@@ -251,6 +257,11 @@ function checkRuntime(runtime, executable) {
       reason: `The host cannot inspect the selected runtime (${error.code}). Request access to this same directory.`,
     };
   }
+  if (!probe)
+    return {
+      ...report,
+      reason: "The runtime appeared during the check. Run setup --check again.",
+    };
   const result = spawnSync(
     executable,
     [
@@ -282,6 +293,7 @@ function checkRuntime(runtime, executable) {
       env: runtimeEnvironment(),
     },
   );
+  if (accessDenied(result.error)) throw result.error;
   if (result.error || result.status !== 0)
     return {
       ...report,
@@ -355,16 +367,149 @@ function checkRuntime(runtime, executable) {
   }
 }
 
+function desktopCodex() {
+  if (process.platform !== "win32") return;
+  const result = spawnSync(
+    path.win32.join(
+      process.env.SystemRoot || "C:\\Windows",
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    ),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Get-Process -Name ChatGPT -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path -Unique",
+    ],
+    {
+      encoding: "utf8",
+      timeout: 3000,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    },
+  );
+  if (result.error || result.status !== 0) return;
+  const packages = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) =>
+      /^[a-z]:(?:\\[^\\]+)*\\WindowsApps\\OpenAI\.Codex_[^\\]+__2p2nqsd0c76g0\\app\\ChatGPT\.exe$/i.test(
+        line,
+      ),
+    );
+  if (packages.length === 1)
+    return path.win32.join(
+      path.win32.dirname(packages[0]),
+      "resources",
+      "codex.exe",
+    );
+}
+
+function checkCodex() {
+  let command, args, source;
+  try {
+    [command, args] = require("./plugin-install.cjs").resolveCodex();
+  } catch (error) {
+    if (error.code === "INVALID_CODEX_EXECUTABLE")
+      return { status: "unusable", reason: error.message };
+    command = desktopCodex();
+    if (!command) return { status: "missing", reason: error.message };
+    args = [];
+    source = "desktop";
+  }
+  const result = spawnSync(command, [...args, "--version"], {
+    encoding: "utf8",
+    shell: false,
+    timeout: 5000,
+    maxBuffer: 64 * 1024,
+    windowsHide: true,
+  });
+  const report = { path: args[0] || command, source };
+  const version = result.stdout
+    ?.split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^codex(?:-cli)?\s+\d/i.test(line));
+  if (result.status === 0 && version)
+    return { ...report, status: "available", version };
+  const code = result.error?.code;
+  return {
+    ...report,
+    status: code === "ENOENT" ? "missing" : "unusable",
+    reason: code || "The executable did not report a Codex CLI version.",
+  };
+}
+
+function checkSetup(root, runtime, executable) {
+  const needsLease =
+    fs.existsSync(executable) ||
+    fs.existsSync(path.join(root, ".launcher", "setup.json"));
+  const result = needsLease
+    ? withRuntimeUse(root, () => checkRuntime(runtime, executable))
+    : checkRuntime(runtime, executable, { probe: false });
+  return { data_directory: root, ...result };
+}
+
+function setupOperation(root, runtime, action, details = {}) {
+  try {
+    return action();
+  } catch (error) {
+    if (error.code === "RUNTIME_BUSY") {
+      error.report = {
+        status: "blocked",
+        data_directory: root,
+        checks: { runtime: { status: "busy", remedy: error.message } },
+        ...details,
+      };
+    } else if (accessDenied(error) || error.setupStage) {
+      let remedy =
+        "Use the preceding UV error to resolve the failure, then retry setup in the same data directory.";
+      if (accessDenied(error)) {
+        remedy = error.syscall?.startsWith("spawn")
+          ? "Request permission to start the reported executable in this session. Retry setup in the same data directory."
+          : "Request access to the reported path in this session. Retry setup in the same data directory.";
+      } else if (error.code === "ENOENT") {
+        remedy = "Install UV and add it to PATH, then retry setup.";
+      }
+      error.report = {
+        status: "blocked",
+        data_directory: root,
+        runtime,
+        checks: {
+          runtime: {
+            status: "unusable",
+            reason: error.message,
+            code: error.code,
+            path: error.path || runtime,
+            operation: error.syscall || error.setupStage,
+            stage: error.setupStage,
+            exit_code: error.exitCode,
+            remedy,
+          },
+        },
+        ...details,
+      };
+    }
+    throw error;
+  }
+}
+
 function invoke(command, args, env = process.env) {
   const result = spawnSync(command, args, {
     stdio: "inherit",
     shell: false,
     env: { ...env, BROADER_VIDS_LAUNCHER: __filename },
   });
-  if (result.error)
-    throw new Error(
+  if (result.error) {
+    const error = new Error(
       `Could not launch ${path.basename(command)} (${result.error.code || "unknown error"})`,
     );
+    error.code = result.error.code;
+    error.syscall = result.error.syscall;
+    error.path = result.error.path;
+    throw error;
+  }
   if (result.status !== 0) {
     const error = new Error(
       `${path.basename(command)} did not complete successfully.`,
@@ -638,32 +783,43 @@ function main(args = process.argv.slice(2)) {
   if (args[index] === "setup") {
     validateSetupArguments(args, index);
     if (args.includes("--check")) {
-      const report = withRuntimeUse(root, () =>
-        checkRuntime(runtime, executable),
+      const details = host === "codex" ? { codex_cli: checkCodex() } : {};
+      const report = setupOperation(
+        root,
+        runtime,
+        () => checkSetup(root, runtime, executable),
+        details,
       );
-      console.log(JSON.stringify({ data_directory: root, ...report }, null, 2));
+      console.log(JSON.stringify({ ...report, ...details }, null, 2));
       if (report.status !== "ready") process.exitCode = 2;
       return;
     }
     const creationArguments = environmentArguments(runtime);
     const sourceWheel = bundledWheel(packageRoot, manifest.version);
     const wheelRoot = path.dirname(sourceWheel);
-    return withSetup(root, () => {
+    const install = () => {
       require("./profile-data.cjs").ensureMarker(root);
       const receipt = path.join(runtime, "broader-vids-build.json");
-      if (fs.existsSync(receipt)) fs.unlinkSync(receipt);
       const environment = runtimeEnvironment();
+      const runUv = (stage, uvArgs) => {
+        try {
+          invoke("uv", uvArgs, environment);
+        } catch (error) {
+          error.setupStage = stage;
+          throw error;
+        }
+      };
       let runtimeCheck = checkRuntime(runtime, executable);
+      if (fs.existsSync(receipt)) fs.unlinkSync(receipt);
       if (runtimeCheck.status !== "ready") {
         if (process.platform === "win32") clearInterpreterEntries(runtime);
-        invoke("uv", creationArguments, environment);
+        runUv("create_runtime", creationArguments);
         runtimeCheck = checkRuntime(runtime, executable);
         if (runtimeCheck.status !== "ready" && process.platform === "win32") {
           clearInterpreterEntries(runtime);
-          invoke(
-            "uv",
+          runUv(
+            "create_linked_runtime",
             environmentArguments(runtime, "win32", true),
-            environment,
           );
           runtimeCheck = checkRuntime(runtime, executable);
           runtimeCheck.link_fallback = runtimeCheck.executable_linked
@@ -681,20 +837,16 @@ function main(args = process.argv.slice(2)) {
       }
       const wheel = cacheWheel(sourceWheel, root);
       withWheelSource(wheel, (url) =>
-        invoke(
-          "uv",
-          [
-            "pip",
-            "install",
-            "--python",
-            executable,
-            "--reinstall",
-            "--no-index",
-            "--no-deps",
-            url,
-          ],
-          environment,
-        ),
+        runUv("install_engine", [
+          "pip",
+          "install",
+          "--python",
+          executable,
+          "--reinstall",
+          "--no-index",
+          "--no-deps",
+          url,
+        ]),
       );
       const extras = args.includes("--asr")
         ? ["evidence", "asr"]
@@ -703,19 +855,15 @@ function main(args = process.argv.slice(2)) {
           : [];
       const groups = ["core", ...extras];
       for (const extra of groups) {
-        invoke(
-          "uv",
-          [
-            "pip",
-            "install",
-            "--python",
-            executable,
-            "--require-hashes",
-            "-r",
-            path.join(wheelRoot, `${extra}-requirements.txt`),
-          ],
-          environment,
-        );
+        runUv(`install_${extra}_dependencies`, [
+          "pip",
+          "install",
+          "--python",
+          executable,
+          "--require-hashes",
+          "-r",
+          path.join(wheelRoot, `${extra}-requirements.txt`),
+        ]);
       }
       const installedDigest = wheelDigest(wheel);
       recordRuntimeBuild(runtime, installedDigest, packageRoot, groups);
@@ -741,7 +889,8 @@ function main(args = process.argv.slice(2)) {
           2,
         ),
       );
-    });
+    };
+    return setupOperation(root, runtime, () => withSetup(root, install));
   }
   if (fs.existsSync(path.join(root, ".reset-pending")))
     throw new Error(
@@ -834,7 +983,8 @@ if (require.main === module) {
   try {
     main();
   } catch (error) {
-    if (error.code === "RUNTIME_BUSY")
+    if (error.report) console.log(JSON.stringify(error.report, null, 2));
+    else if (error.code === "RUNTIME_BUSY")
       console.log(
         JSON.stringify(
           {
@@ -845,8 +995,6 @@ if (require.main === module) {
           2,
         ),
       );
-    else if (error.code === "RUNTIME_NOT_ISOLATED")
-      console.log(JSON.stringify(error.report, null, 2));
     else if (error.code === "RUNTIME_BUILD_MISMATCH")
       console.log(
         JSON.stringify(

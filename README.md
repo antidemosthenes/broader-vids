@@ -11,17 +11,19 @@ The plugin runs locally through Codex CLI or Codex in the ChatGPT desktop app. R
 
 Use Windows, PowerShell, Node.js 20 or later with npm, UV, and Codex CLI signed in with ChatGPT. Installation and recommendations require internet access.
 
+**Use a local Codex chat in the desktop app.** Setup, recommendations, and the dashboard need access to the profile and tools on your computer.
+
 ## Install the plugin
 
 Choose one of these three remote installation routes. You do not need a repository checkout or a local build.
 
 ### ChatGPT desktop app
 
-1. Open the plugin marketplace controls in Codex.
+1. In the ChatGPT desktop app, select **Codex** from the ChatGPT menu. Open the plugin marketplace controls.
 2. Select **Add marketplace** and choose its repository or Git URL option.
 3. Enter `https://github.com/antidemosthenes/broader-vids`.
 4. Add or sync the marketplace. Then install **Broader Vids**.
-5. Start a new conversation.
+5. Start a new Codex chat. Under **Work in**, select **This computer**.
 
 The GitHub repository provides the catalog. The catalog downloads the plugin package from npm.
 
@@ -58,7 +60,7 @@ Follow [Update an installed plugin](docs/REFERENCE.md#update-an-installed-plugin
 
 ## Set up and use Broader Vids
 
-Start a new conversation and invoke the setup skill. Choose YouTube, Bilibili, or both. Then choose starter preferences, enter interests, or import a preference file. Setup checks dependencies and access. It gives repair steps when a required check fails.
+In the desktop app, switch to **Codex → Work in → This computer** if your chat runs in the cloud. Invoke the setup skill in the local chat. Choose YouTube, Bilibili, or both. Then choose starter preferences, enter interests, or import a preference file. Setup checks dependencies and access. It gives repair steps when a required check fails.
 
 Optional ntfy delivery sends published lists to your devices. Enable it during setup or under **Dashboard → Preferences → Notifications**. See [device notifications](docs/WORKFLOW.md#send-recommendations-to-your-devices).
 

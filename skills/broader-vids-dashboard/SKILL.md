@@ -12,6 +12,9 @@ In user-facing replies, use chat requests, host-supported skill invocations, and
 Do not include raw launcher or PowerShell command lines.
 
 
+If the current chat runs in the cloud, direct the user to **Codex → Work in → This computer** in the ChatGPT desktop app.
+Open the dashboard from the local chat.
+
 Resolve the plugin root two directories above this skill to an absolute path.
 Use `node <absolute-plugin-root>/bin/broader-vids.cjs` with the user's stable external data directory.
 Resolve the same directory used by recommendations before opening the dashboard.

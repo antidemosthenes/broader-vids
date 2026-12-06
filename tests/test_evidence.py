@@ -143,8 +143,8 @@ class CaptionTests(unittest.TestCase):
             response = subprocess.CompletedProcess([], 0, "", "")
             with (
                 patch(
-                    "broader_vids.evidence.assessment.shutil.which",
-                    return_value="fixture",
+                    "broader_vids.evidence.assessment.codex_command",
+                    return_value=["fixture"],
                 ),
                 patch(
                     "broader_vids.evidence.assessment.run_bounded",

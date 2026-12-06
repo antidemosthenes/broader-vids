@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from broader_vids import __version__
+from broader_vids.codex_cli import MISSING_CODEX_REMEDY, codex_command
 from broader_vids.evidence.browser import browser_channel
 from broader_vids.evidence.media import EvidencePending, ffmpeg_executable
 
@@ -67,11 +68,9 @@ def environment_report(root, *, host="codex"):
             "Run the launcher and YouTube JavaScript support with Node.js 20 or later.",
             "Install Node.js 20 or later.",
         ),
-        host_cli: tool(
-            host_cli,
-            host_purpose,
-            f"Install {host_cli.capitalize()} CLI.",
-        ),
+        host_cli: {"purpose": host_purpose, "remedy": MISSING_CODEX_REMEDY}
+        if host == "codex"
+        else tool(host_cli, host_purpose, "Install the Claude CLI."),
         "yt_dlp": dependency(
             "yt_dlp", "Retrieve video metadata, captions, and media.", evidence_remedy
         ),
@@ -84,6 +83,18 @@ def environment_report(root, *, host="codex"):
             "PIL", "Prepare frames for video assessment.", evidence_remedy
         ),
     }
+    if host == "codex":
+        try:
+            command = codex_command()
+        except FileNotFoundError as error:
+            required["codex"].update(status="missing", path=error.filename)
+        except (OSError, ValueError) as error:
+            required["codex"].update(status="unusable", path=None, remedy=str(error))
+        else:
+            required["codex"].update(
+                status="available" if command else "missing",
+                path=command[-1] if command else None,
+            )
     if required["uv"]["path"]:
         try:
             version = executable_version(required["uv"]["path"], "--version")

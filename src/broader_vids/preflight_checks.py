@@ -2,13 +2,18 @@ import importlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
 from broader_vids.cli.environment import environment_report
+from broader_vids.codex_cli import MISSING_CODEX_REMEDY, codex_command
 from broader_vids.evidence.browser import bilibili_browser, browser_json
-from broader_vids.processes import run_bounded
+from broader_vids.processes import (
+    CommandLaunchDenied,
+    CommandLaunchNotFound,
+    ProcessCleanupError,
+    run_bounded,
+)
 
 
 def result(status, remedy, **values):
@@ -16,12 +21,17 @@ def result(status, remedy, **values):
 
 
 def chatgpt_check():
-    executable = shutil.which("codex")
+    try:
+        command = codex_command()
+    except FileNotFoundError:
+        return result("missing", MISSING_CODEX_REMEDY)
+    except (OSError, ValueError) as error:
+        return result("unusable", str(error))
     remedy = (
         "Run codex login and sign in with ChatGPT. Do not use an API key as a fallback."
     )
-    if not executable:
-        return result("missing", "Install Codex CLI, then sign in with ChatGPT.")
+    if not command:
+        return result("missing", MISSING_CODEX_REMEDY)
     environment = os.environ.copy()
     for name in (
         "OPENAI_API_KEY",
@@ -31,17 +41,39 @@ def chatgpt_check():
     ):
         environment.pop(name, None)
     try:
-        report = run_bounded(
-            [executable, "login", "status"], env=environment, timeout=5
+        report = run_bounded([*command, "login", "status"], env=environment, timeout=5)
+    except ProcessCleanupError:
+        return result(
+            "unusable",
+            "The host could not isolate a Codex worker. Check whether this session can start managed subprocesses, then retry.",
         )
+    except CommandLaunchDenied:
+        return result(
+            "unusable",
+            "Request permission to start the Codex CLI in this session, then retry setup.",
+        )
+    except CommandLaunchNotFound:
+        return result("missing", MISSING_CODEX_REMEDY)
     except (OSError, subprocess.SubprocessError):
-        return result("unverified", remedy)
-    if (
-        report.returncode == 0
-        and "Logged in using ChatGPT" in report.stdout + report.stderr
-    ):
+        return result(
+            "unverified",
+            "Check that the Codex CLI can run in this session, then retry.",
+        )
+    lines = set((report.stdout + "\n" + report.stderr).splitlines())
+    if report.returncode == 0 and "Logged in using ChatGPT" in lines:
         return result("available", remedy)
-    return result("missing", remedy)
+    if "Not logged in" in lines or (
+        report.returncode == 0
+        and any(
+            line.startswith(("Logged in using ", "API key configured"))
+            for line in lines
+        )
+    ):
+        return result("missing", remedy)
+    return result(
+        "unverified",
+        "Check the output of codex login status in this session, then retry.",
+    )
 
 
 def bilibili_check(root, token):

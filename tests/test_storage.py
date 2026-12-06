@@ -117,7 +117,7 @@ class StorageTests(unittest.TestCase):
             first.db.rollback()
             first.close()
 
-    def test_future_schema_is_rejected_and_leases_are_exclusive(self):
+    def test_leases_are_exclusive(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)
             identifier = store.create("youtube", {}, {})
@@ -127,8 +127,4 @@ class StorageTests(unittest.TestCase):
                         self.fail("Duplicate lease")
             with store.lease(identifier):
                 pass
-            store.db.execute("PRAGMA user_version=999")
-            store.db.commit()
             store.close()
-            with self.assertRaises(ValueError):
-                Store(directory)

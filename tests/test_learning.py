@@ -680,6 +680,20 @@ class CalibrationSelectionTests(unittest.TestCase):
             side_effect=AssertionError("Saved cohort was regenerated"),
         ):
             self.assertEqual(start_calibration(self.store, seed=999), rows)
+        with self.store.db:
+            self.store.db.execute("UPDATE calibration_items SET released=1")
+        with patch(
+            "broader_vids.learning.calibration.cached_quality",
+            side_effect=lambda store, key: self.observations[key],
+        ):
+            start_calibration(self.store, new=True)
+        active = self.store.db.execute(
+            "SELECT canonical_id FROM calibration_items WHERE released=0"
+        ).fetchall()
+        self.assertEqual(len(active), 30)
+        self.assertTrue(
+            {row[0] for row in active}.isdisjoint(r["canonical_id"] for r in rows)
+        )
 
     def test_insufficient_evidence_does_not_create_a_partial_cohort(self):
         with (

@@ -6,14 +6,7 @@ export function createReview(item, actions) {
   const root = el("div", "review-content");
   const title = link(item.title, item.url, "review-title");
   const creatorName = el("p", "muted");
-  const reason = el(
-    "p",
-    "review-reason",
-    item.quality_evidence?.summary ||
-      (item.score != null
-        ? "Selected for your recommendation list."
-        : "An extra example for your feedback."),
-  );
+  const reason = el("p", "review-reason");
   root.append(title, creatorName, reason);
   const forms = [];
   for (const [dimension, label] of ratingGroups) {
@@ -193,7 +186,16 @@ export function createReview(item, actions) {
   );
   return {
     element: root,
-    update() {
+    update(latest = item) {
+      item = latest;
+      if (title.textContent !== item.title) title.textContent = item.title;
+      if (title.getAttribute("href") !== item.url) title.href = item.url;
+      const summary =
+        item.quality_evidence?.summary ||
+        (item.score != null
+          ? "Selected for your recommendation list."
+          : "An extra example for your feedback.");
+      if (reason.textContent !== summary) reason.textContent = summary;
       const data = record(id);
       creatorName.textContent =
         data.creator?.name ||

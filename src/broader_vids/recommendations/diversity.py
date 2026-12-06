@@ -75,7 +75,3 @@ def same_topic(first, second):
         if len(shorter.split()) >= 2 and " " + shorter + " " in " " + longer + " ":
             return True
     return False
-
-
-def overlap_count(candidate, chosen):
-    return sum(same_topic(candidate, previous) for previous in chosen)
