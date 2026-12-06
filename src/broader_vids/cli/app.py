@@ -769,11 +769,10 @@ def main(argv=None):
             if args.command == "status":
                 emit(
                     [
-                        {
-                            k: r[k]
-                            for k in ("id", "platform", "status", "reason", "elapsed")
-                        }
-                        for r in store.list_runs()
+                        dict(row)
+                        for row in store.db.execute(
+                            "SELECT id,platform,status,reason,elapsed FROM runs ORDER BY created_at"
+                        )
                     ]
                 )
                 return 0

@@ -333,13 +333,16 @@ def rate_scores(items):
         group = [i for i in items if i["platform"] == platform]
         baselines = {}
         for metric in METRICS[platform]:
-            observed = [i.get("engagement", {}) for i in group]
-            observed = [
-                s
-                for s in observed
-                if integer(s.get("views")) and integer(s.get(metric)) is not None
-            ]
-            rates = sorted(s[metric] / s["views"] for s in observed)
+            rates = []
+            for item in group:
+                snapshot = item.get("engagement", {})
+                views, count = (
+                    integer(snapshot.get("views")),
+                    integer(snapshot.get(metric)),
+                )
+                if views and count is not None:
+                    rates.append(count / views)
+            rates.sort()
             baselines[metric] = (
                 rates[len(rates) // 2] if len(rates) >= 10 else BASELINES[metric]
             )

@@ -155,17 +155,8 @@ class DiscoveryTests(unittest.TestCase):
                 json.loads(target.read_text(encoding="utf-8"))["run_id"], identifier
             )
         for platform in ("youtube", "bilibili"):
-            for _ in range(2):
-                execute_discovery(
-                    self.store,
-                    create_discovery(
-                        self.store,
-                        platform,
-                        assessment_model="fixture-model",
-                        reasoning_effort="low",
-                    ),
-                    FixtureHttp,
-                )
+            second = create_discovery(self.store, platform, curated=True)
+            self.assertEqual(self.store.get(second)["settings"]["round"], 1)
         self.assertGreater(
             self.store.db.execute("SELECT COUNT(*) FROM discovery_registry").fetchone()[
                 0

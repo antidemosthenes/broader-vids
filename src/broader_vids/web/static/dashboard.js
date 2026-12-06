@@ -472,7 +472,7 @@ function render() {
     list.replaceChildren(...rows.map((row) => row.element));
     listPane.scrollTop = state.scrolls.get(nextRoute) || 0;
   }
-  rows.forEach((row) => row.update());
+  rows.forEach((row, index) => row.update(items[index]));
   const itemName = state.view === "calibration" ? "example" : "video";
   $("#list-label").textContent =
     `${platformName(state.platform)} · ${items.length} ${itemName}${items.length === 1 ? "" : "s"}`;
@@ -525,6 +525,11 @@ function render() {
   }
   const item = items.find((item) => item.canonical_id === selectedId());
   if (!item) {
+    if (mobile.open) {
+      closeReview();
+      mobileBody.replaceChildren();
+      $("#list-label").focus({ preventScroll: true });
+    }
     reviewId = undefined;
     review = undefined;
     inspectorBody.replaceChildren(placeholder);
@@ -538,7 +543,7 @@ function render() {
     review = createReview(item, actions);
     route = reviewRoute;
   }
-  review.update();
+  review.update(item);
   if (!secondary) {
     const parent = isNarrow() ? mobileBody : inspectorBody;
     if (review.element.parentElement !== parent)

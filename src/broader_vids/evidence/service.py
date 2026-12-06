@@ -682,6 +682,12 @@ def prepare_evidence(
 
 
 def verify_bundle(store, run, *, require_media=False):
+    store.validate_id(run["id"])
+    root = store.root / "evidence" / run["id"]
+    if root.resolve() != root:
+        raise ValueError(
+            "The evidence directory must not redirect to another location."
+        )
     state = run["state"]
     for record in [
         state.get("media"),
@@ -697,11 +703,11 @@ def verify_bundle(store, run, *, require_media=False):
             and not require_media
             and released_media(state)
             and not path.exists()
-            and path.is_relative_to(evidence_root(store, run["id"]).resolve())
+            and path.is_relative_to(root)
         ):
             continue
         if (
-            not path.is_relative_to(evidence_root(store, run["id"]).resolve())
+            not path.is_relative_to(root)
             or not path.is_file()
             or file_hash(path) != record["sha256"]
         ):

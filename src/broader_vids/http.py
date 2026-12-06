@@ -99,6 +99,7 @@ class PublicHttp:
         return self.request(url, json.dumps(payload).encode("utf-8"))
 
     def request(self, url, data=None):
+        self.last_receipt = None
         parsed = urllib.parse.urlsplit(url)
         hosts = {"www.youtube.com", "api.bilibili.com"}
         if self.anonymous_session:
@@ -125,7 +126,6 @@ class PublicHttp:
             self.check()
             self.pace(self.last_request, interval)
             request_id = self.store.begin_request(self.run["id"], url)
-        self.last_receipt = None
         self.last_request = self.clock()
         headers = {
             "User-Agent": "Broader Vids/0.1",
@@ -163,6 +163,7 @@ class PublicHttp:
                     raise AccessPaused(
                         "Decompressed response exceeded the 4 MiB metadata limit."
                     )
+            text = body.decode("utf-8")
             self.last_receipt = {
                 "request_id": request_id,
                 "url": url,
@@ -177,7 +178,7 @@ class PublicHttp:
                 if self.anonymous_session
                 else f"bytes:{len(body)}",
             )
-            return body.decode("utf-8")
+            return text
         except (
             urllib.error.URLError,
             TimeoutError,

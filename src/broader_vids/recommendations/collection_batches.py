@@ -3,7 +3,7 @@ import json
 
 from broader_vids.evidence.media import EvidencePending
 from broader_vids.http import BudgetExhausted
-from broader_vids.preferences import video_states
+from broader_vids.preferences import screening_states
 from broader_vids.recommendations.collection_policy import (
     LANES,
     batch_allocations,
@@ -69,7 +69,7 @@ def collect_batches(
     )
     seen = set(collection["seen"])
     seen.update(item["canonical_id"] for item in state["buffer"])
-    states = video_states(store, run["platform"])
+    states = screening_states(store, run["platform"])
     from broader_vids.recommendations.learning_snapshot import round_learning
 
     learning = round_learning(store, run)

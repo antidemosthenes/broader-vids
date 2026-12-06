@@ -5,7 +5,7 @@ from broader_vids.time_budget import report_limit
 from broader_vids.evidence.media import MAX_VIDEO_RETRIES
 
 from broader_vids.evidence.service import atomic_json
-from broader_vids.preferences import pending_videos
+from broader_vids.preferences import pending_count
 from broader_vids.creators import policy_summary
 from broader_vids.recommendations.timing import live_elapsed
 from broader_vids.recommendations.budgets import model_call_count, request_budget
@@ -288,7 +288,7 @@ def recommendation_report(store, identifier):
                 source in {"author", "automatic", "local_asr"}
                 for source in state.get("caption_sources", {}).values()
             ),
-            "pending_now": len(pending_videos(store, run["platform"])),
+            "pending_now": pending_count(store, run["platform"]),
         },
     }
 

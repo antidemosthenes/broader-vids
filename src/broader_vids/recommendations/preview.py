@@ -5,7 +5,7 @@ from broader_vids.evidence.media import public_error
 from broader_vids.learning.inference import work_scope
 from broader_vids.learning.service import ensure_model
 from broader_vids.recommendations.learning_snapshot import round_learning
-from broader_vids.preferences import interests_match, video_states
+from broader_vids.preferences import interests_match, screening_states
 from broader_vids.recommendations.quality import cached_quality
 from broader_vids.recommendations.ranking import rank_slate
 from broader_vids.recommendations.relevance import recent_destinations
@@ -35,8 +35,8 @@ def update_preview(store, run, seconds=5):
                         observations[key] = verified
             if not observations:
                 return
-            states = video_states(
-                store, identifiers=[i["canonical_id"] for i in state["shortlist"]]
+            states = screening_states(
+                store, run["platform"], (i["canonical_id"] for i in state["shortlist"])
             )
             items = [
                 i

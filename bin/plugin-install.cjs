@@ -7,12 +7,28 @@ const { randomUUID } = require("node:crypto");
 
 function resolveCodex(env = process.env, platform = process.platform) {
   if (platform !== "win32") return ["codex", []];
+  const configured = env.BROADER_VIDS_CODEX_EXE?.trim();
+  if (configured) {
+    if (
+      path.win32.parse(configured).root.length < 3 ||
+      path.win32.extname(configured).toLowerCase() !== ".exe"
+    ) {
+      const error = new Error(
+        "Set BROADER_VIDS_CODEX_EXE to the full path of a Windows .exe file.",
+      );
+      error.code = "INVALID_CODEX_EXECUTABLE";
+      throw error;
+    }
+    return [configured, []];
+  }
   const directories = (env.PATH || env.Path || "").split(path.delimiter);
+  let npmScript;
   for (const directory of directories) {
     const folder = directory.replace(/^"(.*)"$/, "$1");
     if (!folder) continue;
     const executable = path.join(folder, "codex.exe");
     if (fs.existsSync(executable)) return [executable, []];
+    if (npmScript) continue;
     const script = path.join(
       folder,
       "node_modules",
@@ -21,10 +37,11 @@ function resolveCodex(env = process.env, platform = process.platform) {
       "bin",
       "codex.js",
     );
-    if (fs.existsSync(script)) return [process.execPath, [script]];
+    if (fs.existsSync(script)) npmScript = script;
   }
+  if (npmScript) return [process.execPath, [npmScript]];
   throw new Error(
-    "Install Codex CLI and add it to PATH before installing the plugin.",
+    "Install Codex CLI and add it to PATH, or set BROADER_VIDS_CODEX_EXE to an existing Codex executable.",
   );
 }
 

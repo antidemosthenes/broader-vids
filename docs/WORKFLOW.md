@@ -9,6 +9,9 @@ Pass `--host claude` before an engine command and supply Claude's active model a
 Provider and model changes can change generated plans and assessments. They do not change collection or feedback gates.
 ## 1. Complete setup and check readiness
 
+In the ChatGPT desktop app, select **Codex**. Under **Work in**, select **This computer**.
+If your current chat runs in the cloud, start a local Codex chat before setup, recommendations, or dashboard use.
+
 Use the [update procedure](REFERENCE.md#update-an-installed-plugin) to update an installed plugin.
 Finish active work before updating. Start a new conversation and run setup to prepare the matching engine.
 Setup preserves the existing profile unless you explicitly request Reset or Clean.
@@ -22,7 +25,7 @@ For an existing profile, choose whether to keep or change its preferences.
 Keep preserves the saved preferences and sources. It skips source selection.
 Change lets you choose the starter preset, manual interests, or an import.
 Then choose YouTube, Bilibili, or both as your sources.
-The host shows question controls when available. A text-only host asks the same questions in chat.
+The host uses blocking question controls when available. Otherwise setup asks the same questions in chat.
 Setup waits for each required answer before dependent work.
 After opening Bilibili sign-in, setup asks whether you signed in, need help, or are still signing in.
 Required tools and selected platform access must pass before setup completes.

@@ -8,10 +8,22 @@ import threading
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from broader_vids.processes import ProcessCleanupError, run_bounded
+from broader_vids.processes import (
+    CommandLaunchDenied,
+    CommandLaunchNotFound,
+    ProcessCleanupError,
+    run_bounded,
+)
 
 
 class ProcessTests(unittest.TestCase):
+    def test_child_launch_failures_propagate_from_owned_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(CommandLaunchDenied):
+                run_bounded([directory], timeout=5)
+            with self.assertRaises(CommandLaunchNotFound):
+                run_bounded([str(Path(directory) / "missing.exe")], timeout=5)
+
     def test_detached_process_wait_is_bounded_and_closes_its_handle(self):
         from unittest.mock import Mock, patch
         from broader_vids.windows_job import SYNCHRONIZE, wait_process_exit

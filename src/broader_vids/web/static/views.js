@@ -21,12 +21,8 @@ export function createVideoRow(item, index, actions) {
   metadata.append(creator, duration, status);
   content.append(title, metadata);
   const controls = el("div", "row-controls");
-  const score = el("span", "row-score", number(item.score));
+  const score = el("span", "row-score");
   score.title = "Recommendation score / 100";
-  score.setAttribute(
-    "aria-label",
-    `Recommendation score: ${number(item.score)} out of 100`,
-  );
   const buttons = el("div", "row-actions");
   const watched = button(
     "Mark watched",
@@ -52,7 +48,17 @@ export function createVideoRow(item, index, actions) {
   row.append(rank, content, controls);
   return {
     element: row,
-    update() {
+    update(latest) {
+      if (title.textContent !== latest.title) title.textContent = latest.title;
+      if (title.getAttribute("href") !== latest.url) title.href = latest.url;
+      const value = number(latest.score);
+      if (score.textContent !== value) {
+        score.textContent = value;
+        score.setAttribute(
+          "aria-label",
+          `Recommendation score: ${value} out of 100`,
+        );
+      }
       const data = record(id);
       row.classList.toggle("selected", selectedId() === id);
       row.classList.toggle("dismissed", !!data.dismissed);
@@ -62,7 +68,7 @@ export function createVideoRow(item, index, actions) {
         data.creator?.creator_id ||
         platformName(item.platform);
       const seconds =
-        item.quality_evidence?.duration_seconds || item.duration_seconds;
+        latest.quality_evidence?.duration_seconds || latest.duration_seconds;
       duration.textContent = seconds
         ? `${Math.round(seconds / 60)} min`
         : "Duration unavailable";

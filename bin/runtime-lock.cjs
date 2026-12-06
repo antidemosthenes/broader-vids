@@ -35,6 +35,7 @@ function read(file) {
     return record;
   } catch (error) {
     if (error.code === "ENOENT") return undefined;
+    if (["EACCES", "EPERM", "EROFS"].includes(error.code)) throw error;
     throw busy(
       "A runtime lock is unreadable. Check its owner before repairing the lock.",
     );
@@ -69,10 +70,7 @@ function gate(root, task) {
 }
 
 function activeSetup(folder) {
-  const file = path.join(folder, "setup.json");
-  const record = read(file);
-  if (!record) return false;
-  return true;
+  return !!read(path.join(folder, "setup.json"));
 }
 
 function release(file, token) {

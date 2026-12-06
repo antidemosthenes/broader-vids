@@ -848,7 +848,18 @@ class DashboardFeedbackTests(unittest.TestCase):
                         state.notes.set(key, {text:'Saved'});
                 }
             }""")
+            fresh = page.request.get(page.url + "api/state").json()
+            pick = fresh["runs"]["youtube"]["selected"][0]
+            pick.update(title="Updated title", score=67)
+            pick["quality_evidence"]["summary"] = "Updated assessment"
+            page.route("**/api/state", lambda route: route.fulfill(json=fresh))
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            row = page.locator(".video-row").first
+            expect(row.locator(".row-score")).to_have_text("67")
+            expect(row.locator(".video-title")).to_have_text("Updated title")
+            expect(inspector.locator(".review-reason")).to_have_text(
+                "Updated assessment"
+            )
             page.wait_for_function("""async () => {
                 const {state} = await import('/static/state.js');
                 return !state.data.videos['unused-video'] && !!state.data.videos['draft-video']

@@ -255,6 +255,26 @@ def video_states(store, platform=None, *, identifiers=None):
     return result
 
 
+def screening_states(store, platform, identifiers=None):
+    query = """SELECT canonical_id,watched,dismissed,
+        (recommended AND NOT watched AND NOT dismissed) AS pending
+        FROM video_state WHERE platform=? AND (recommended OR watched OR dismissed)"""
+    parameters = [platform]
+    if identifiers is not None:
+        query += " AND canonical_id IN (SELECT value FROM json_each(?))"
+        parameters.append(json.dumps(list(identifiers)))
+    return {
+        row["canonical_id"]: dict(row) for row in store.db.execute(query, parameters)
+    }
+
+
+def pending_count(store, platform):
+    return store.db.execute(
+        "SELECT COUNT(*) FROM video_state WHERE platform=? AND recommended=1 AND watched=0 AND dismissed=0",
+        (platform,),
+    ).fetchone()[0]
+
+
 def pending_videos(store, platform):
     return [
         json.loads(row[0])

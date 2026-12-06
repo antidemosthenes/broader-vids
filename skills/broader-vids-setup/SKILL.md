@@ -32,6 +32,9 @@ In user-facing replies, use chat requests, host-supported skill invocations, and
 Do not include raw launcher or PowerShell command lines.
 
 
+Use a local Codex chat for desktop setup. If the current chat runs in the cloud, ask the user to start a local chat.
+Tell the user to select **Codex** in the ChatGPT desktop app and **This computer** under **Work in**. Continue setup in that local chat.
+
 Resolve the plugin root two directories above this skill to an absolute path.
 Use `node <absolute-plugin-root>/bin/broader-vids.cjs` for each command below.
 Run `data show` to resolve the saved profile selection.
@@ -44,23 +47,24 @@ This command records the location without moving its data.
 Use only explicit directory overrides for temporary installation tests.
 Read [the reference](../../docs/REFERENCE.md) for dependency or directory details.
 
-## Ask through the host's question tool
+## Ask setup questions
 
-When the runtime is available, run `onboarding questions` to get the canonical question titles and choices.
+When the runtime is available, run `onboarding questions` to get the question titles and choices.
 If the runtime is missing, install it first without selecting platforms or inventing interests.
-Use the host's available structured user-question tool for these questions.
-Prefer `request_user_input_async` when available.
-Use `request_user_input` only when the current host and mode permit it.
-Do not change modes just to get a question box.
-If no suitable tool exists, ask the same question in chat and wait for a reply.
+Ask one question at a time. Use the returned title and option labels.
 
-Ask one question at a time. Pass the returned title and option labels to the tool.
-For text questions, provide a free-text input without invented choices.
-Map a selected label to its returned value.
+Use a blocking question tool that supports the requested input type, if available in the current mode.
+An asynchronous question card can close when the turn ends.
+If only asynchronous questions are available, ask in the final chat reply.
+Use the same chat fallback if the structured tool is unavailable or returns without an answer.
+For a choice question in chat, show every option and ask the user to reply with their choice.
+For a text question, ask the user to type the requested value in chat.
+The chat reply must contain the question itself. A reference to a card above is insufficient.
+
+Wait for the user's answer before you run a dependent step.
+Accept the answer from the tool or from chat. Map a choice label to its returned value.
 Do not treat a preselected option, silence, or elapsed time as an answer.
-With an asynchronous question tool, wait for the user's submitted reply before dependent work.
 Do not report setup complete while a required answer is pending.
-Do not substitute a paragraph containing all the questions for separate prompts.
 A clear answer already supplied for this setup can satisfy its question without asking again.
 A path mentioned in an unrelated earlier conversation does not authorize a new import.
 
@@ -69,7 +73,7 @@ Use the questions in this order:
 1. `platform`: YouTube, Bilibili, or Both.
 2. `existing_preferences` when present: Keep saved preferences or Change preferences. Keep skips preference-source and text questions.
 3. `preference_source` for a new profile or an explicit change: Use calibrated starter preferences, Start fresh and enter interests, or Import my preference file.
-4. `interests` for a fresh start, or `import_path` for an import. Ask for the full file path in a text box. The starter preset requires no file path.
+4. `interests` for a fresh start, or `import_path` for an import. Ask for the full file path with a text question. The starter preset requires no file path.
 5. Ask `bilibili_signin` after opening a sign-in window when the user selects Bilibili.
 6. Offer `notifications` after platform access checks. Ask `notifications_topic` only if the user chooses Yes.
 
@@ -96,7 +100,14 @@ Do not repeat the introduction for a completed profile during routine checks.
 
 ## Install and check tools
 
-Check Node.js 20 or later, UV, and Codex CLI availability.
+Check Node.js 20 or later and UV.
+Use the `codex_cli` field from `setup --check` to check the Codex executable.
+The check uses a native executable or the installed npm entry point on Windows.
+If PATH has no CLI, it can check the bundled executable from the running Windows desktop app.
+If `codex_cli.source` is `desktop` and `status` is `available`, set `BROADER_VIDS_CODEX_EXE` to its path in subsequent launcher calls.
+Set this variable for each command in this chat. Use a process environment variable.
+After an app update, run the check without the old process variable. Use the new path if the check succeeds.
+The check works before the data directory exists.
 Report exact repair steps for missing system tools.
 Run `setup --evidence` to install the external runtime and evidence dependencies when needed.
 Successful setup removes obsolete managed runtimes and wheel copies under the installation lock.
@@ -106,11 +117,18 @@ Setup creates the runtime directory before platform or interest configuration.
 On Windows, it uses UV to select Python and Python's standard module to create the virtual environment.
 If copied Windows launchers cannot initialize, setup tries an executable-link environment in the same directory once.
 It verifies isolation before installing packages. Do not disable the check or move data to make it pass.
-If the host denies file access, request its normal permission for the same data directory before retrying.
+For a blocked setup, read the code, operation or stage, and path in `checks.runtime`.
+If UV starts but fails, use its error output and the reported setup stage to identify the cause.
+If the session can request access, request access to the reported path or executable.
+Retry with the same data directory after the host grants access.
+Report the selected path even if setup could not create it.
+If the session cannot request access, report the blocker and stop setup.
+In ChatGPT Work, suggest a new Codex Local chat in the desktop app if available.
+In the new chat, show the selected path and run the setup check before installation.
 If access was already granted in this session, do not repeat the same permission request or installation without a changed condition.
 If isolation verification fails, run `setup --check` in this same host conversation and permission context.
 Show its reason, prefix, base prefix, and access error. This command does not install packages or change profile data.
-It briefly holds a launcher lease and releases that lease after the check.
+It holds a temporary launcher lease when an interpreter exists.
 Do not compare physical sandbox paths from an external terminal to diagnose this check.
 Do not move the profile or select another directory unless the user requests that change.
 Do not disable UV's protection for externally managed Python installations.
@@ -148,11 +166,11 @@ Never infer the choice from a saved or recently exported file.
   It contains interests, learned parameters, and uncertainty, with no watched IDs, video history, exploration progress, or creator exclusions.
   Preview with `profile preset starter`. Apply the requested selection with `profile preset starter --apply`.
   Do not ask for a path or invent ratings. The dashboard lets the user edit the imported interests.
-- **Start fresh and enter interests:** ask `interests` in a text box. Use `profile set` with one `--interest TOPIC` per supplied interest.
+- **Start fresh and enter interests:** ask the `interests` text question. Use `profile set` with one `--interest TOPIC` per supplied interest.
   A new profile uses default priors without learned feedback.
   For an existing profile, use the Reset skill's preview and confirmation before a fresh start, then restart setup.
   Editing interests alone does not reset learned parameters.
-- **Import preferences:** ask `import_path` in a text box before reading a file.
+- **Import preferences:** ask the `import_path` text question before reading a file.
   Preview with `profile import FILE`, then apply the requested restore with `profile import FILE --apply`.
   Import accepts format 4 with learning model version 8 and feature version 1. It replaces learned parameters and both manual creator lists, and merges watched video IDs. It creates a recovery file.
   It does not import ratings, recommendation history, or other video history.
@@ -170,10 +188,10 @@ Do not invent feedback or copy another profile's history.
 Before opening Bilibili sign-in, tell the user to sign in, keep the window open, and report completion in chat.
 Explain that Broader Vids closes the window when sign-in checks finish.
 For Bilibili, use `login bilibili` for manual sign-in in the separate browser.
-After opening the window, ask the `bilibili_signin` question through the host's question tool.
+After opening the window, ask the `bilibili_signin` question.
 For **Signed in**, use `login bilibili --confirm` and wait for the original sign-in operation to check access.
 For **Still signing in**, keep the browser open and wait. Ask the status question again when the user is ready.
-For **Having trouble**, ask `bilibili_trouble` in a text box. Preserve completed setup and help with the reported problem.
+For **Having trouble**, ask the `bilibili_trouble` text question. Preserve completed setup and help with the reported problem.
 Do not run `login bilibili --confirm` or mark setup complete while the user reports trouble.
 Do not open another sign-in window unless the user requests another attempt.
 Skip this status question for YouTube-only setup or when an existing Bilibili session already passes verification.

@@ -156,6 +156,7 @@ class EngagementTests(unittest.TestCase):
         small["engagement"] = {"views": 10, "likes": 1}
         large["engagement"] = {"views": 100000, "likes": 5000}
         missing["engagement"] = {"views": 0, "likes": 10}
+        small["engagement"] = {"views": "10", "likes": "1"}
         scores = rate_scores([small, large, missing])
         self.assertGreater(
             scores[large["canonical_id"]]["score"],
