@@ -616,6 +616,7 @@ def execute_recommendation(
                 last_progress[0] = time.monotonic()
 
         start_attempt(run)
+        state.pop("recovery", None)
         run.update(status="running", reason="")
         save()
         try:
@@ -637,6 +638,19 @@ def execute_recommendation(
                 model_slot,
             ):
                 freeze_learning(store, run)
+            if state["phase"] in {"discovery", "enrich"}:
+                http = http_factory(
+                    store,
+                    {
+                        **run,
+                        "settings": {
+                            **settings,
+                            "max_seconds": report_limit({"max_seconds": limit}),
+                        },
+                    },
+                    anonymous_session=True,
+                )
+                http.cancelled = runtime.cancelled if runtime else None
             if state["phase"] == "discovery":
                 initialize_round(
                     store,
@@ -686,7 +700,9 @@ def execute_recommendation(
                     seconds = require_time(
                         "Recommendation time budget exhausted during discovery."
                     )
-                    model_options = {}
+                    discovery_options = {}
+                    if run["platform"] == "youtube":
+                        discovery_options["visitor_session"] = http
                     if runtime is not None:
                         runner = worker_runner(settings, cancelled=runtime.cancelled)
 
@@ -702,7 +718,7 @@ def execute_recommendation(
                                     min(timeout, remaining()),
                                 )
 
-                        model_options["model_runner"] = planning_runner
+                        discovery_options["model_runner"] = planning_runner
                     execute_discovery(
                         store,
                         source["id"],
@@ -711,7 +727,7 @@ def execute_recommendation(
                             0,
                             assessment_call_limit(settings) - model_call_count(state),
                         ),
-                        **model_options,
+                        **discovery_options,
                         usage_owner=run["id"],
                         cancel_event=runtime.cancelled if runtime else None,
                     )
@@ -763,18 +779,6 @@ def execute_recommendation(
                 state["screening_rejections"] = {}
                 state["phase"] = "enrich"
                 save()
-            http = http_factory(
-                store,
-                {
-                    **run,
-                    "settings": {
-                        **settings,
-                        "max_seconds": report_limit({"max_seconds": limit}),
-                    },
-                },
-                anonymous_session=True,
-            )
-            http.cancelled = runtime.cancelled if runtime else None
             if state["phase"] == "enrich":
                 enrich_buffer(store, run, http, remaining, save, runtime)
             if state["phase"] == "assess":
@@ -1035,6 +1039,8 @@ def execute_recommendation(
             if failure["stage"] == "discovery" and failure["category"] == "cancelled":
                 failure["scope"] = "run"
             state.setdefault("first_failure", failure)
+            if "recovery" in failure:
+                state["recovery"] = failure["recovery"]
             run.update(status="paused", reason=str(error))
             save()
         except KeyboardInterrupt:

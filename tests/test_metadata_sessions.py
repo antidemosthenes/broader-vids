@@ -1,5 +1,7 @@
 from contextlib import closing
 from http.cookiejar import Cookie
+from http.client import HTTPMessage
+from urllib.response import addinfourl
 import io
 import json
 import tempfile
@@ -7,14 +9,17 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from broader_vids.evidence.failures import failure_details
-from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp, RequestGate
-from broader_vids.recommendations.engagement import (
-    MetadataUnavailable,
-    YouTubeMetadataError,
+from broader_vids.discovery.service import create_discovery
+from broader_vids.http import BudgetExhausted, PublicHttp
+from broader_vids.preferences import set_profile
+from broader_vids.recommendations.service import (
+    create_recommendation,
+    execute_recommendation,
 )
+from broader_vids.recommendations.engagement import MetadataUnavailable
 from broader_vids.recommendations.metadata import SnapshotPool
 from broader_vids.storage import Store
+from test_discovery import video
 from test_recommendations import candidate
 
 
@@ -68,10 +73,12 @@ class MetadataSessionTests(unittest.TestCase):
                 ]
                 barrier = threading.Barrier(2)
                 calls = []
+                openers = set()
                 lock = threading.Lock()
 
                 def collect(client, item):
                     self.assertIs(client.cookies, parent.cookies)
+                    self.assertIs(client.request_gate, parent.request_gate)
                     if platform == "bilibili":
                         barrier.wait(timeout=3)
                         client.cookies.set_cookie(
@@ -86,6 +93,7 @@ class MetadataSessionTests(unittest.TestCase):
                                 )
                             client.cookies.set_cookie(cookie("VISITOR_INFO1_LIVE"))
                     with lock:
+                        openers.add(client.opener)
                         calls.append(item["canonical_id"])
                     return {"views": 1000, "likes": 30}
 
@@ -93,10 +101,12 @@ class MetadataSessionTests(unittest.TestCase):
                     store, parent, lambda: 60, collect, enabled=True
                 ) as pool:
                     pool.prefetch(items, lambda _: True, max_pending=len(items))
-                    self.assertIs(pool.gate, parent.request_gate)
                     results = [pool.get(item, lambda: None) for item in items]
                 self.assertEqual(pool.futures, {})
                 self.assertEqual(len(calls), len(items))
+                self.assertEqual(len(openers), 1 if platform == "youtube" else 2)
+                if platform == "youtube":
+                    self.assertEqual(calls, [item["canonical_id"] for item in items])
                 self.assertNotIn("private-session-value", json.dumps(results))
                 self.assertEqual(
                     len(list(parent.cookies)), 1 if platform == "youtube" else 2
@@ -129,42 +139,99 @@ class MetadataSessionTests(unittest.TestCase):
                 self.assertEqual(pool.get(items[2], lambda: None)["likes"], 30)
             self.assertEqual(pool.futures, {})
 
-    def test_youtube_access_denial_stops_queued_metadata_calls_and_preserves_first_error(
+    def test_search_session_reaches_watch_requests_and_recovery_tracks_current_video(
         self,
     ):
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            closing(Store(directory)) as store,
-        ):
-            identifier = store.create(
-                "youtube", {"max_seconds": 60, "max_requests": 20}, {}
-            )
-            parent = PublicHttp(store, store.get(identifier), anonymous_session=True)
-            items = [candidate(index + 1) for index in range(3)]
-            calls = []
+        now, calls = [0.0], []
+        videos = [video(1), video(2)]
+        for item in videos:
+            del item["videoRenderer"]["ownerText"]
 
-            def deny(client, item):
-                calls.append(item["canonical_id"])
-                raise YouTubeMetadataError(
-                    item["video_id"],
-                    {
+        def sleep(delay):
+            now[0] += delay
+
+        def client(*args, **kwargs):
+            return PublicHttp(*args, **kwargs, clock=lambda: now[0], sleeper=sleep)
+
+        def respond(handler, request):
+            headers = HTTPMessage()
+            calls.append((now[0], request.get_header("Cookie")))
+            if request.data:
+                headers["Set-Cookie"] = "visitor=private-fixture; Path=/; Secure"
+                body = json.dumps({"contents": videos})
+            else:
+                identifier = request.full_url.split("v=")[1][:11]
+                player = {
+                    "videoDetails": {"videoId": identifier, "lengthSeconds": "900"}
+                }
+                if len(calls) == 2:
+                    player = {
                         "playabilityStatus": {
                             "status": "LOGIN_REQUIRED",
                             "reason": "Sign in to confirm you are not a bot",
                         }
-                    },
-                )
+                    }
+                if len(calls) == 4:
+                    player["playabilityStatus"] = {
+                        "status": "LOGIN_REQUIRED",
+                        "reason": "Sign in to confirm your age",
+                    }
+                body = "ytInitialPlayerResponse = " + json.dumps(player) + ";"
+            response = addinfourl(
+                io.BytesIO(body.encode()), headers, request.full_url, 200
+            )
+            response.msg = "OK"
+            return response
 
-            with SnapshotPool(store, parent, lambda: 60, deny, enabled=True) as pool:
-                pool.prefetch(items, lambda _: True, max_pending=3)
-                with self.assertRaises(AccessPaused):
-                    pool.get(items[0], lambda: None)
-            self.assertEqual(calls, [items[0]["canonical_id"]])
-            self.assertFalse(pool.first_error.retryable)
-            failure = failure_details(pool.first_error, "enrich")
-            self.assertEqual(failure["recovery"]["action"], "review_youtube_access")
-            self.assertEqual(failure["recovery"]["url"], items[0]["url"])
-            self.assertTrue(pool.cancelled.is_set())
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            closing(Store(directory)) as store,
+            patch("urllib.request.HTTPSHandler.https_open", new=respond),
+        ):
+            set_profile(store, ["math"])
+            discovery = create_discovery(store, "youtube", curated=True)
+            source = store.get(discovery)
+            source["state"].update(
+                phase="queries",
+                plan=source["state"]["plan"][:1],
+                client_version="fixture",
+            )
+            store.save(source)
+            rid = create_recommendation(
+                store,
+                "youtube",
+                discovery,
+                assessment_model="fixture",
+                reasoning_effort="low",
+            )
+            first = execute_recommendation(store, rid, client)
+            self.assertEqual(calls, [(0, None), (1, "visitor=private-fixture")])
+            self.assertEqual(store.request_count(discovery), 1)
+            self.assertEqual(store.request_count(rid), 1)
+            failure = first["state"]["first_failure"]
+            recovery = first["state"]["recovery"]
+            self.assertFalse(failure["retryable"])
+            self.assertEqual(failure["recovery"], recovery)
+            self.assertEqual(recovery["action"], "review_youtube_access")
+            self.assertIn("do not need to open", recovery["message"])
+            second = execute_recommendation(store, rid, client)
+            self.assertEqual(
+                second["state"]["first_failure"], first["state"]["first_failure"]
+            )
+            current = second["state"]["recovery"]
+            self.assertIn("after access is restored", current["message"])
+            self.assertIn("LOGIN_REQUIRED", second["reason"])
+            self.assertEqual(
+                {current["url"], recovery["url"]}, {candidate(i)["url"] for i in (1, 2)}
+            )
+            self.assertIsNone(calls[2][1])
+            final = execute_recommendation(store, rid, client)
+            self.assertNotIn("recovery", final["state"])
+            self.assertEqual(store.request_count(rid), 4)
+            self.assertNotIn(
+                "private-fixture",
+                json.dumps([final, store.requests(rid), store.requests(discovery)]),
+            )
 
     def test_metadata_requests_use_one_second_pacing_and_respect_deadline(self):
         with (
@@ -192,15 +259,17 @@ class MetadataSessionTests(unittest.TestCase):
                         sleeper=sleep,
                         anonymous_session=True,
                     )
+                    other = store.create(
+                        platform, {"max_seconds": seconds, "max_requests": 4}, {}
+                    )
                     second = PublicHttp(
                         store,
-                        store.get(identifier),
-                        clock=lambda: now[0],
-                        sleeper=sleep,
+                        store.get(other),
                         anonymous_session=True,
+                        clock=first.clock,
+                        sleeper=sleep,
+                        request_gate=first.request_gate,
                     )
-                    gate = RequestGate()
-                    first.request_gate = second.request_gate = gate
                     url = (
                         "https://www.youtube.com/watch?v=0000000001A"
                         if platform == "youtube"
@@ -211,10 +280,6 @@ class MetadataSessionTests(unittest.TestCase):
                         starts.append(now[0])
                         return Reply(request.full_url)
 
-                    with SnapshotPool(
-                        store, first, lambda: seconds, lambda *_: {}, enabled=True
-                    ) as pool:
-                        self.assertIs(pool.gate, gate)
                     with patch("urllib.request.OpenerDirector.open", side_effect=reply):
                         first.get(url)
                         if seconds < interval:
@@ -225,3 +290,5 @@ class MetadataSessionTests(unittest.TestCase):
                         else:
                             second.get(url)
                             self.assertEqual(starts, [0.0, interval])
+                            self.assertEqual(store.request_count(other), 1)
+                        self.assertEqual(store.request_count(identifier), 1)

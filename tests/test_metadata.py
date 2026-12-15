@@ -455,7 +455,7 @@ class MetadataTests(unittest.TestCase):
         reply.seek(0)
         reply.write(b"\xff")
         reply.seek(0)
-        http.last_request = None
+        http.request_gate.last_request = None
         with patch("urllib.request.OpenerDirector.open", return_value=reply):
             with self.assertRaises(AccessPaused):
                 http.get(reply.geturl())

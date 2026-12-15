@@ -69,11 +69,22 @@ class YouTubeMetadataError(AccessPaused):
             )
         )
         self.retryable = not actual and (status in (None, "OK") or temporary_error)
-        if status == "LOGIN_REQUIRED":
+        mismatch = actual is not None and actual != identifier
+        if status == "LOGIN_REQUIRED" and not mismatch:
+            bot_check = "not a bot" in (reason or "").casefold()
             self.recovery = {
                 "action": "review_youtube_access",
                 "url": "https://www.youtube.com/watch?v=" + identifier,
-                "message": "Stop automated YouTube requests. Review this video in your system browser for any required sign-in or verification. Continue the saved round only after access is restored. Browser sign-in is not imported automatically.",
+                "message": (
+                    "YouTube challenged the anonymous metadata request. "
+                    "Wait about a minute, then ask to continue the saved round. "
+                    "You do not need to open the video first. "
+                    "If the challenge persists, check the video in your browser for a prompt."
+                    if bot_check
+                    else "Check the video in your browser for any required sign-in. "
+                    "Continue the saved round only after access is restored."
+                )
+                + " Broader Vids does not use your browser sign-in.",
             }
         self.metadata_diagnostic = {
             "requested_video_id": identifier,
@@ -82,7 +93,7 @@ class YouTubeMetadataError(AccessPaused):
             "playability_reason": reason,
             "player_parse_error": public_error(parse_error) if parse_error else None,
         }
-        if actual:
+        if mismatch:
             message = f"YouTube metadata identity mismatch for {identifier} (returned {actual})."
         elif status and status != "OK":
             message = f"YouTube metadata for {identifier} is unavailable ({status}"
@@ -98,7 +109,12 @@ def parse_youtube(body, identifier):
     except AccessPaused as error:
         raise YouTubeMetadataError(identifier, {}, parse_error=error) from None
     details = player.get("videoDetails", {})
-    if not isinstance(details, dict) or details.get("videoId") != identifier:
+    playback = player.get("playabilityStatus")
+    if (
+        not isinstance(details, dict)
+        or details.get("videoId") != identifier
+        or (isinstance(playback, dict) and playback.get("status") == "LOGIN_REQUIRED")
+    ):
         raise YouTubeMetadataError(identifier, player)
     try:
         initial = embedded_json(body, r"(?:var\s+)?ytInitialData\s*=\s*")

@@ -1,4 +1,4 @@
-from broader_vids.http import BudgetExhausted, PublicHttp
+from broader_vids.http import BudgetExhausted, PublicHttp, youtube_session_options
 from broader_vids.recommendations.engagement import collect_snapshot
 from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
 from broader_vids.recommendations.collection_policy import default_collection_policy
@@ -85,15 +85,8 @@ def refill_candidates(
         )
     if remaining() <= 0:
         raise BudgetExhausted("Candidate collection time budget exhausted.")
-    session_options = (
-        {
-            "cookie_jar": visitor_session.cookies,
-            "clock": visitor_session.clock,
-            "sleeper": visitor_session.sleeper,
-        }
-        if visitor_session is not None and run["platform"] == "youtube"
-        else {}
-    )
+    session = youtube_session_options(visitor_session, run["platform"])
+    session.setdefault("request_gate", request_gate)
     retrieval = PublicHttp(
         store,
         {
@@ -106,11 +99,9 @@ def refill_candidates(
             },
         },
         anonymous_session=True,
-        **session_options,
+        **session,
     )
     retrieval.cancelled = cancelled
-    if request_gate is not None:
-        retrieval.request_gate = request_gate
     provider = (
         YouTubeDiscovery(retrieval)
         if run["platform"] == "youtube"

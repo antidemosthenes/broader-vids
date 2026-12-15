@@ -203,7 +203,8 @@ Bilibili listings with ambiguous duration require resolution of the selected par
 Duplicate videos do not increase the eligible count.
 When the candidate pool ends, collection tries saved search continuations within the remaining limits.
 Metadata workers retain server-issued cookies across requests within a collection attempt.
-YouTube search refills reuse that visitor session and its request gate.
+YouTube search, creator lookup, metadata retrieval, and search refills share one anonymous session and one pacing timer.
+A continuation starts a new session and retains the saved request counts.
 Bilibili discovery refills use a separate anonymous session. They do not receive authenticated metadata cookies.
 YouTube metadata uses one active watch-page request and spaces starts by at least one second.
 Bilibili permits two concurrent metadata requests and spaces starts by at least one second.
@@ -214,8 +215,10 @@ Worker cookies do not appear in reports or model inputs.
 An incomplete YouTube player response can receive one retry through the same request path.
 Both attempts consume the existing time and request allowances.
 Identity mismatches and explicit sign-in or access denials pause the route without an automatic retry.
-A YouTube sign-in pause includes the video link and manual access-review instructions.
-Normal browser sign-in is not imported automatically.
+If YouTube asks the anonymous client to confirm it is human, wait about a minute.
+You can then ask to continue without opening the video.
+If the check repeats, use the video link to check for a prompt.
+Broader Vids does not use your browser sign-in.
 A larger request cap does not resolve a verification challenge.
 A failed validation records the requested video ID, returned video ID, and available player status with its request receipt.
 

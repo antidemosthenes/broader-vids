@@ -506,6 +506,7 @@ def main(argv=None):
                                 "status": r["status"],
                                 "reason": r["reason"],
                                 "first_failure": r.get("first_failure"),
+                                "recovery": r.get("recovery"),
                                 "remaining_allowances": r["remaining_allowances"],
                                 "counts": r["counts"],
                                 "blacklist_sync": r.get("blacklist_sync", {}),
@@ -621,6 +622,7 @@ def main(argv=None):
                         "request_budget": report["request_budget"],
                         "remaining_allowances": report["remaining_allowances"],
                         "first_failure": report.get("first_failure"),
+                        "recovery": report.get("recovery"),
                         "digest_path": str(
                             store.root / "recommendations" / run_id / "digest.md"
                         ),

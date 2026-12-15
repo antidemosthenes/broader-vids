@@ -19,6 +19,22 @@ class RequestGate:
         self.last_request = None
 
 
+def youtube_session_options(visitor_session, platform):
+    if visitor_session is None or platform != "youtube":
+        return {}
+    if (
+        visitor_session.run["platform"] != "youtube"
+        or visitor_session.transport != "anonymous_http"
+    ):
+        raise ValueError("YouTube discovery requires an anonymous YouTube session.")
+    return {
+        "request_gate": visitor_session.request_gate,
+        "cookie_jar": visitor_session.cookies,
+        "clock": visitor_session.clock,
+        "sleeper": visitor_session.sleeper,
+    }
+
+
 class AccessPaused(Exception):
     pass
 
@@ -51,6 +67,8 @@ class PublicHttp:
         sleeper=time.sleep,
         anonymous_session=False,
         cookie_jar=None,
+        request_gate=None,
+        opener=None,
     ):
         self.store = store
         self.run = run
@@ -58,21 +76,19 @@ class PublicHttp:
         self.sleeper = sleeper
         self.started = clock()
         self.initial_elapsed = run["elapsed"]
-        self.last_request = None
+        self.request_gate = request_gate if request_gate is not None else RequestGate()
         self.anonymous_session = anonymous_session
         self.cookies = (
             (cookie_jar if cookie_jar is not None else http.cookiejar.CookieJar())
             if anonymous_session
             else None
         )
-        self.opener = urllib.request.build_opener(
-            NoRedirect(),
-            *(
-                [urllib.request.HTTPCookieProcessor(self.cookies)]
-                if anonymous_session
-                else []
-            ),
-        )
+        if opener is None:
+            handlers = [NoRedirect()]
+            if anonymous_session:
+                handlers.append(urllib.request.HTTPCookieProcessor(self.cookies))
+            opener = urllib.request.build_opener(*handlers)
+        self.opener = opener
         self.last_receipt = None
         self.transport = "anonymous_http" if anonymous_session else "public_http"
 
@@ -114,19 +130,17 @@ class PublicHttp:
             raise ValueError(
                 "Only the declared public platform HTTPS endpoints are supported."
             )
-        interval = 1.0
-        gate = getattr(self, "request_gate", None)
-        if gate is not None:
-            with gate.lock:
-                self.check()
-                self.pace(gate.last_request, interval)
-                request_id = self.store.begin_request(self.run["id"], url)
-                gate.last_request = self.clock()
-        else:
+        gate = self.request_gate
+        with gate.lock:
             self.check()
-            self.pace(self.last_request, interval)
+            if gate.last_request is not None:
+                delay = 1.0 - (self.clock() - gate.last_request)
+                if delay > 0:
+                    available = effective_limit(self.run["settings"]) - self.elapsed()
+                    self.sleeper(min(delay, max(0, available)))
+                    self.check()
             request_id = self.store.begin_request(self.run["id"], url)
-        self.last_request = self.clock()
+            gate.last_request = self.clock()
         headers = {
             "User-Agent": "Broader Vids/0.1",
             "Accept-Encoding": "identity",
@@ -238,14 +252,6 @@ class PublicHttp:
         except (AccessPaused, BudgetExhausted) as error:
             self.store.end_request(request_id, "unresolved", str(error))
             raise
-
-    def pace(self, previous, interval):
-        if previous is not None:
-            delay = max(0, interval - (self.clock() - previous))
-            available = max(0, effective_limit(self.run["settings"]) - self.elapsed())
-            if delay:
-                self.sleeper(min(delay, available))
-        self.check()
 
     def metadata_failure_count(self, canonical_id, api_code=None):
         condition = (
