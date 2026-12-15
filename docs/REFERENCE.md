@@ -1466,10 +1466,12 @@ Pacing waits count toward an optional saved time allowance.
 The [yt-dlp request-rate guidance](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#common-youtube-errors) recommends longer waits between downloads when rate limits occur.
 YouTube can still require sign-in or verification.
 Such a response pauses the platform without an automatic retry or a negative video rating.
-Review the reported video in your system browser.
-Continue only after you restore access.
-Browser sign-in is not imported automatically. Increasing the request cap does not repair an access challenge.
-They share one request counter and retain the existing access checks.
+For a “not a bot” message during metadata retrieval, wait about a minute.
+Then ask to continue the saved round. You can do this without opening the video.
+If the message returns, check the video in your browser for a verification prompt.
+For other sign-in requests, restore access before you continue.
+Broader Vids does not import your browser sign-in.
+Increasing the request cap does not repair an access challenge.
 Video downloads omit audio unless transcription requires it.
 The engine checks selected-stream sizes before transfer.
 It uses reported exact sizes, reported estimates, or duration multiplied by bitrate, in that order.

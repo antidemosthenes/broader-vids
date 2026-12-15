@@ -1,4 +1,4 @@
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import threading
@@ -7,7 +7,7 @@ import time
 from broader_vids.evidence.browser import bilibili_browser, browser_cookie_jar
 from broader_vids.evidence.media import EvidencePending, MAX_VIDEO_RETRIES, public_error
 from broader_vids.time_budget import report_limit
-from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp, RequestGate
+from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp
 from broader_vids.creators import enrich
 from broader_vids.storage import Store
 from broader_vids.preferences import canonical_identity, platform_lock
@@ -16,6 +16,14 @@ from broader_vids.recommendations.engagement import (
     collect_snapshot,
 )
 from broader_vids.recommendations.originality import provenance
+
+
+class _Cancellation:
+    def __init__(self, local, parent):
+        self.local, self.parent = local, parent
+
+    def is_set(self):
+        return self.local.is_set() or (self.parent is not None and self.parent.is_set())
 
 
 class SnapshotPool:
@@ -35,26 +43,20 @@ class SnapshotPool:
         )
         self.executor = (
             ThreadPoolExecutor(
-                max_workers=2, thread_name_prefix="broader-vids-metadata"
+                max_workers=1 if http.run["platform"] == "youtube" else 2,
+                thread_name_prefix="broader-vids-metadata",
             )
             if self.enabled
             else None
         )
+        self.worker = threading.local()
         self.futures = {}
         self.cancelled = threading.Event()
         self.first_error = None
         self.error_lock = threading.Lock()
-        self.gate = getattr(http, "request_gate", None)
-        if self.gate is None:
-            self.gate = RequestGate()
-            self.gate.last_request = getattr(http, "last_request", None)
-        self.session_lock = (
-            threading.Lock()
-            if self.enabled and http.run["platform"] == "youtube"
-            else nullcontext()
+        self.cancellation = _Cancellation(
+            self.cancelled, getattr(http, "cancelled", None)
         )
-        if self.enabled:
-            http.request_gate = self.gate
 
     def __enter__(self):
         return self
@@ -66,23 +68,9 @@ class SnapshotPool:
         self.futures.clear()
 
     def _fetch(self, item):
-        with self.session_lock:
-            event = getattr(self.http, "cancelled", None)
-            if self.cancelled.is_set() or (event is not None and event.is_set()):
-                raise BudgetExhausted("The parent cancelled metadata retrieval.")
-            return self._fetch_snapshot(item)
-
-    def _fetch_snapshot(self, item):
+        if self.cancellation.is_set():
+            raise BudgetExhausted("The parent cancelled metadata retrieval.")
         store = Store(self.root)
-        parent = self
-
-        class Cancellation:
-            def is_set(self):
-                event = getattr(parent.http, "cancelled", None)
-                return parent.cancelled.is_set() or (
-                    event is not None and event.is_set()
-                )
-
         try:
             seconds = self.remaining()
             if seconds <= 0:
@@ -104,10 +92,12 @@ class SnapshotPool:
                 cookie_jar=self.http.cookies,
                 clock=self.http.clock,
                 sleeper=self.http.sleeper,
+                request_gate=self.http.request_gate,
+                opener=getattr(self.worker, "opener", None),
             )
+            self.worker.opener = client.opener
             client.transport = self.http.transport
-            client.request_gate = self.gate
-            client.cancelled = Cancellation()
+            client.cancelled = self.cancellation
             return self.collector(client, item)
         except MetadataUnavailable:
             raise
@@ -121,7 +111,7 @@ class SnapshotPool:
             store.close()
 
     def prefetch(self, items, eligible, max_pending=2):
-        if not self.enabled or self.cancelled.is_set():
+        if not self.enabled or self.cancellation.is_set():
             return
         for item in items:
             if len(self.futures) >= max_pending:

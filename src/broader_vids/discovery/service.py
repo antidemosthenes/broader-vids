@@ -3,7 +3,12 @@ import html
 import json
 
 from broader_vids.discovery.sources import BilibiliDiscovery, YouTubeDiscovery
-from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp
+from broader_vids.http import (
+    AccessPaused,
+    BudgetExhausted,
+    PublicHttp,
+    youtube_session_options,
+)
 from broader_vids.discovery.queries import anchor_hits, load_bank, query_plan
 from broader_vids.storage import utc_now
 from broader_vids.evidence.media import EvidencePending
@@ -325,6 +330,7 @@ def execute_discovery(
     max_new_planning_calls=None,
     cancel_event=None,
     usage_owner=None,
+    visitor_session=None,
 ):
     initial = store.get(run_id)
     if initial["settings"].get("kind") != "discovery":
@@ -355,7 +361,12 @@ def execute_discovery(
                     ),
                 },
             }
-        http = http_factory(store, run, anonymous_session=True)
+        http = http_factory(
+            store,
+            run,
+            anonymous_session=True,
+            **youtube_session_options(visitor_session, run["platform"]),
+        )
         http.cancelled = cancel_event
         provider = (
             YouTubeDiscovery(http)

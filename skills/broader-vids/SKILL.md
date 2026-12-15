@@ -179,10 +179,13 @@ The user completes sign-in manually.
 Use `login bilibili --confirm` to request verification from that browser.
 Do not request pasted credentials or cookies.
 Stop on access challenges or unknown response schemas.
-For a YouTube sign-in or verification pause, show the saved recovery link and access-review instructions.
+Use the current pause reason and its `recovery` link. The `first_failure` link can refer to an earlier video.
+If YouTube asks the anonymous metadata client to confirm it is human, suggest waiting about a minute.
+The user can then say “continue” without opening a browser first.
+If the check repeats, offer the video link for manual review.
+For other YouTube sign-in requests, show the link and ask the user to restore access before continuing.
+Broader Vids does not use the browser sign-in.
 Do not skip the challenged candidate, switch clients, or retry the challenge automatically.
-Normal browser sign-in is not imported automatically.
-Continue only after the user requests it and restores access.
 YouTube watch-page metadata uses one-second pacing. Pacing counts toward an explicit total allowance when one exists.
 Do not treat failed access as an empty result or a negative quality label.
 YouTube and Bilibili use the same policy: at most three retries after the initial attempt for recoverable candidate exceptions.

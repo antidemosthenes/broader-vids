@@ -336,7 +336,10 @@ Assessment allows up to three minutes after its model slot becomes available.
 Queue waits count toward an explicit parent time allowance when one exists.
 They do not consume those separate stage allowances.
 Metadata workers use separate database connections, a shared cookie jar, and a shared request gate.
-YouTube serializes metadata retrieval so each response can update the visitor session before the next request.
+YouTube uses the same anonymous session and request gate for discovery, metadata retrieval, and search refills.
+One worker processes YouTube watch requests in order. Each metadata worker reuses its HTTPS opener until collection ends.
+The engine counts discovery and metadata requests separately.
+Each continuation starts a new session. The engine does not save visitor cookies.
 Bilibili retains two concurrent metadata workers.
 Metadata request starts use a one-second interval.
 Pacing waits count toward an optional saved deadline.
