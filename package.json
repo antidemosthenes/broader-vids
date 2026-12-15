@@ -1,6 +1,6 @@
 {
   "name": "broader-vids",
-  "version": "1.1.9",
+  "version": "1.2.0",
   "description": "Codex and experimental Claude Code skills for local YouTube/Bilibili recommendations",
   "license": "MIT",
   "engines": {
@@ -11,7 +11,7 @@
   },
   "files": [
     "bin/",
-    "python/broader_vids-1.1.9-*.whl",
+    "python/broader_vids-1.2.0-*.whl",
     "python/core-requirements.txt",
     "python/evidence-requirements.txt",
     "python/asr-requirements.txt",
@@ -48,6 +48,6 @@
     "tag": "latest"
   },
   "broaderVidsRelease": {
-    "sourceCommit": "fa8932d4a5ed46617bf88bf5d37cf54d372b7740"
+    "sourceCommit": "135c66f4c5b45d01c8b15e1fc6af0cda99bc987d"
   }
 }
