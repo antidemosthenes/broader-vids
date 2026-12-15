@@ -191,6 +191,19 @@ def candidate_failures(store, run):
     return result
 
 
+def _duration_counts(items):
+    durations = [
+        item["duration_seconds"]
+        for item in items
+        if isinstance(item.get("duration_seconds"), (int, float))
+    ]
+    return {
+        "under_5_min": sum(t < 300 for t in durations),
+        "5_to_under_12_min": sum(300 <= t < 720 for t in durations),
+        "12_min_or_longer": sum(t >= 720 for t in durations),
+    }
+
+
 def recommendation_report(store, identifier):
     run = store.get(identifier)
     if run["settings"].get("kind") != "recommendation":
@@ -259,6 +272,18 @@ def recommendation_report(store, identifier):
             "screening_rejected": len(state.get("screening_rejections", {})),
             "metadata_observed": sum("engagement" in i for i in state["buffer"]),
             "inspection": len(state["shortlist"]),
+            **(
+                {
+                    "duration_pool": _duration_counts(state["buffer"]),
+                    "duration_inspection": _duration_counts(state["shortlist"]),
+                    "quality_qualified": sum(
+                        v.get("quality") is not None and v["quality"] >= 60
+                        for v in state["evidence"].values()
+                    ),
+                }
+                if "inspection_summary" in state
+                else {}
+            ),
             "quality_assessed": sum(
                 v.get("quality") is not None for v in state["evidence"].values()
             ),
@@ -294,7 +319,11 @@ def recommendation_report(store, identifier):
 
 
 def write_recommendation_report(store, identifier):
-    report = recommendation_report(store, identifier)
+    return save_recommendation_report(store, recommendation_report(store, identifier))
+
+
+def save_recommendation_report(store, report):
+    identifier = report["run_id"]
     root = store.root / "recommendations" / identifier
     root.mkdir(parents=True, exist_ok=True)
     atomic_json(root / "report.json", report)
@@ -359,6 +388,20 @@ def write_recommendation_report(store, identifier):
                 "",
             ]
         )
+    if (summary := report.get("inspection_summary")) and report["counts"][
+        "inspection"
+    ] < report["settings"]["inspection_limit"]:
+        reason = {
+            "pool_exhausted": "No more candidates remained in the pool.",
+            "screening_allowance": "The screening model allowance ended.",
+            "allocation_filled": "The available pool was smaller than the inspection limit.",
+        }[summary["stop_reason"]]
+        lines.extend(
+            [
+                f"Inspection has {report['counts']['inspection']} candidates after {summary['batches']} relevance batches. {reason}",
+                "",
+            ]
+        )
     if count := report["counts"]["search_relevance_rejected"]:
         lines.extend(
             [
@@ -373,7 +416,9 @@ def write_recommendation_report(store, identifier):
     if repeated:
         lines.extend(
             [
-                f"Topic diversity: {repeated} picks repeat earlier topics, queries, or course formats because no nonoverlapping candidate remained.",
+                f"Topic diversity: {repeated} picks overlap earlier selections. The topic cost affects selection order only."
+                if report.get("inspection_summary")
+                else f"Topic diversity: {repeated} picks repeat earlier topics, queries, or course formats because no nonoverlapping candidate remained.",
                 "",
             ]
         )

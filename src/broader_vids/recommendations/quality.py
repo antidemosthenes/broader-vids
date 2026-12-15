@@ -23,6 +23,30 @@ def compatible_quality(settings, source):
     )
 
 
+def evidence_candidates(store, run, items):
+    identifiers = [item["canonical_id"] for item in items]
+    cache = {}
+    if not identifiers:
+        return cache
+    rows = store.db.execute(
+        """SELECT id, settings FROM runs
+           WHERE json_extract(settings,'$.kind')='evidence' AND platform=?
+           AND json_extract(settings,'$.identity.canonical_id') IN (SELECT value FROM json_each(?))
+           ORDER BY created_at DESC, rowid DESC""",
+        (run["platform"], json.dumps(identifiers)),
+    )
+    for identifier, raw in rows:
+        source = json.loads(raw)
+        if not source.get("local_media") and compatible_quality(
+            run["settings"], source
+        ):
+            key = source["identity"]["canonical_id"]
+            cache.setdefault(key, []).append(
+                (identifier, source.get("originality_context"))
+            )
+    return cache
+
+
 def _display_dimensions(state):
     dimensions = {
         key: state["media"][key] for key in ("width", "height") if key in state["media"]

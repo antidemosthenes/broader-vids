@@ -113,12 +113,14 @@ class SnapshotPool:
     def prefetch(self, items, eligible, max_pending=2):
         if not self.enabled or self.cancellation.is_set():
             return
+        if len(self.futures) >= max_pending:
+            return
         for item in items:
-            if len(self.futures) >= max_pending:
-                break
             key = item["canonical_id"]
             if key not in self.futures and eligible(item):
                 self.futures[key] = self.executor.submit(self._fetch, dict(item))
+                if len(self.futures) >= max_pending:
+                    break
 
     def get(self, item, save):
         if not self.enabled:

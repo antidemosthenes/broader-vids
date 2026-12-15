@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import re
 import tempfile
 import threading
@@ -532,7 +533,16 @@ class RecommendationTests(unittest.TestCase):
             self.assertEqual(run["status"], "completed")
             self.assertEqual(run["state"]["model_calls"], 0)
             self.assertEqual(len(pending_videos(self.store, "youtube")), 10)
-            self.assertTrue(write_recommendation_report(self.store, first).is_file())
+            from broader_vids.cli.app import main
+
+            with patch("broader_vids.cli.app.emit") as emit:
+                self.assertEqual(
+                    main(["--data-dir", str(self.store.root), "report", first]), 0
+                )
+            output = emit.call_args.args[0]
+            self.assertTrue(Path(output["digest_path"]).is_file())
+            saved = json.loads(Path(output["report_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(saved["inspection_summary"], output["inspection_summary"])
             self.assertEqual(
                 execute_recommendation(self.store, first)["state"]["selected"],
                 run["state"]["selected"],

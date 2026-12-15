@@ -34,32 +34,36 @@ class DurationRankingTests(unittest.TestCase):
             "recency": 0.0,
             "diversity": 0.0,
         }
-        return rank_slate(
+        ranked = rank_slate(
             [item],
             {item["canonical_id"]: observation},
             {"interests": ["mathematics"]},
             weights,
             learning=learning,
             ranking_policy_version=ranking_policy_version,
-        )[0]
+        )
+        return ranked[0] if ranked else None
 
     def test_duration_penalty_boundaries(self):
         expected = {
-            61: (9.9583, 19.9167),
-            120: (7.5, 15.0),
-            180: (5.0, 10.0),
-            240: (2.5, 5.0),
-            256.73: (1.8029, 3.6058),
-            300: (0.0, 0.0),
-            3600: (0.0, 0.0),
+            61: (9.9583, 19.9167, 29.9545),
+            120: (7.5, 15.0, 27.2727),
+            180: (5.0, 10.0, 24.5455),
+            240: (2.5, 5.0, 21.8182),
+            256.73: (1.8029, 3.6058, 21.0577),
+            300: (0.0, 0.0, 19.0909),
+            600: (0.0, 0.0, 5.4545),
+            719: (0.0, 0.0, 0.0455),
+            720: (0.0, 0.0, 0.0),
+            5400: (0.0, 0.0, 0.0),
         }
-        for duration, penalties in expected.items():
-            for policy, penalty in (
-                (2, penalties[0]),
-                (3, penalties[1]),
-                (4, penalties[1]),
-                (CURRENT_RANKING_POLICY, penalties[1]),
-            ):
+        self.assertIsNone(self.rank_one(60))
+        self.assertIsNone(self.rank_one(5401))
+        for duration, (original, previous, current) in expected.items():
+            for policy in range(2, CURRENT_RANKING_POLICY + 1):
+                penalty = (
+                    original if policy == 2 else previous if policy < 10 else current
+                )
                 with self.subTest(duration=duration, policy=policy):
                     selected = self.rank_one(duration, ranking_policy_version=policy)
                     adjustment = selected["ranking_adjustments"]
@@ -83,7 +87,7 @@ class DurationRankingTests(unittest.TestCase):
             for width, height, expected in dimensions:
                 with self.subTest(platform=platform, width=width, height=height):
                     selected = self.rank_one(
-                        600, width=width, height=height, platform=platform
+                        720, width=width, height=height, platform=platform
                     )
                     adjustment = selected["ranking_adjustments"]
                     self.assertEqual(adjustment["portrait_video_penalty"], expected)
@@ -103,7 +107,7 @@ class DurationRankingTests(unittest.TestCase):
         item["engagement_score"] = {"score": 50}
         observation = {
             **quality("fixture"),
-            "duration_seconds": 600,
+            "duration_seconds": 720,
             "topics": {"broad": ["mathematics"]},
             "width": 360,
             "height": 640,
@@ -125,8 +129,10 @@ class DurationRankingTests(unittest.TestCase):
             selected["ranking_adjustments"]["video_dimensions"],
             {"width": 360, "height": 640},
         )
-        self.assertEqual(selected["ranking_adjustments"]["short_video_penalty"], 3.6058)
-        self.assertEqual(selected["score"], 71.3942)
+        self.assertEqual(
+            selected["ranking_adjustments"]["short_video_penalty"], 21.0577
+        )
+        self.assertEqual(selected["score"], 53.9423)
 
     def test_course_series_deduction_requires_both_conditions_and_preserves_legacy(
         self,
@@ -164,7 +170,7 @@ class DurationRankingTests(unittest.TestCase):
                 adjustment = selected["ranking_adjustments"]
                 self.assertEqual(adjustment["course_series_penalty"], deduction)
                 self.assertEqual(adjustment["course_series"]["part_count"], 2)
-                self.assertEqual(selected["score"], 65 - deduction)
+                self.assertEqual(selected["score"], 50.4545 - deduction)
                 self.assertEqual(selected["components"]["quality"], 80)
         classification = {
             "status": "recorded_course",
@@ -191,12 +197,12 @@ class DurationRankingTests(unittest.TestCase):
             engagement=engagement,
             course_recording=classification,
         )
-        self.assertEqual(exact_boundary["score"], 80)
+        self.assertEqual(exact_boundary["score"], 74.5455)
         self.assertEqual(
             exact_boundary["ranking_adjustments"]["course_series_penalty"], 0
         )
         engagement["pages"][1]["duration"] = 10000
-        for before, expected in ((73.25, 48.25), (4, 0)):
+        for before, expected in ((73.25, 33.7045), (4, 0)):
             with (
                 self.subTest(learned_score=before),
                 patch("broader_vids.learning.features.capture", return_value={}),
@@ -222,7 +228,7 @@ class DurationRankingTests(unittest.TestCase):
 
     def test_adjustment_follows_learned_score_and_is_not_reapplied(self):
         learning = {"profile": {}, "models": {}}
-        for before, expected in ((73.25, 58.25), (4, 0)):
+        for before, expected in ((73.25, 43.7045), (4, 0)):
             with (
                 self.subTest(before=before),
                 patch("broader_vids.learning.features.capture", return_value={}),
@@ -239,7 +245,9 @@ class DurationRankingTests(unittest.TestCase):
             self.assertEqual(
                 selected["ranking_adjustments"]["score_before_duration_penalty"], before
             )
-            self.assertEqual(selected["ranking_adjustments"]["short_video_penalty"], 10)
+            self.assertEqual(
+                selected["ranking_adjustments"]["short_video_penalty"], 24.5455
+            )
             self.assertEqual(
                 selected["ranking_adjustments"]["portrait_video_penalty"], 5
             )
@@ -301,7 +309,8 @@ class DurationRankingTests(unittest.TestCase):
                 (2, 5),
                 (3, 10),
                 (4, 10),
-                (CURRENT_RANKING_POLICY, 10),
+                (9, 10),
+                (CURRENT_RANKING_POLICY, 24.5455),
             ):
                 with (
                     self.subTest(policy=policy),
@@ -330,6 +339,31 @@ class DurationRankingTests(unittest.TestCase):
                     "SELECT COUNT(*) FROM recommendation_exposures"
                 ).fetchone()[0],
                 0,
+            )
+
+            from broader_vids.recommendations.service import _publish_locked
+            from broader_vids.learning.service import ensure_model
+            from broader_vids.storage import utc_now
+            import json
+
+            with store.db:
+                store.db.execute(
+                    "INSERT INTO video_state VALUES(?,?,?,0,0,1,?)",
+                    (key, "youtube", json.dumps(item), utc_now()),
+                )
+                store.db.execute(
+                    "INSERT INTO recommendation_exposures VALUES(?,?,?,?)",
+                    (run["id"], key, 1, utc_now()),
+                )
+            with patch(
+                "broader_vids.recommendations.preview.cached_quality",
+                return_value=observation,
+            ):
+                update_preview(store, run)
+            _publish_locked(store, run, ensure_model(store), prepare_only=True)
+            self.assertEqual(run["state"]["preview"], run["state"]["selected"])
+            self.assertAlmostEqual(
+                run["state"]["selected"][0]["components"]["diversity"], 100 / 1.1
             )
 
     def test_legacy_policy_preserves_score_and_shape(self):

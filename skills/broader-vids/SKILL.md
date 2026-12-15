@@ -122,9 +122,11 @@ Require at least 100 views, three likes, and a like/view ratio of at least 1%.
 Bilibili additionally requires coin/view at least 0.1% and favorite/view at least 0.2%.
 Missing required metrics fail screening.
 Use the saved screening policy. New rounds balance search-query coverage across thirty-five inspection slots before content quality assessment.
-Ranking policy 9 fills the pool with metadata-qualified candidates.
-It checks relevance for up to 50 ranked candidates before assessment.
-It checks uncertain matches again with assessed content before publication.
+Ranking policies 9 and 10 check relevance after metadata collection and ranking.
+Policy 10 takes the group targets from the first 35 positions.
+It checks up to 50 ranked candidates first. It can check two more batches of 25 for replacements.
+Policy 9 stops after the first batch.
+Both policies require assessed evidence to confirm uncertain matches before publication.
 Report a search match only when the main subject and purpose support the selected topic and the query that ran.
 For a creator result, use the topic query that found the creator.
 Ranking policies 7 and 8 check relevance before pool admission.
@@ -132,10 +134,13 @@ An independent Home result can qualify through Home.
 Respect the saved policy when continuing an older round.
 For travel, prefer destinations outside the previous published list for the same platform.
 Use the saved topic diversity result and the full calibrated score.
-If the assessed pool needs repeat topics to fill the list, disclose the saved diversity relaxation.
+Policy 10 deducts up to 30 points for videos shorter than 12 minutes.
+The displayed score already includes all final deductions. Do not subtract them again.
+Use the saved order. The topic cost affects selection only.
+If inspection falls short, report the saved reason from `inspection_summary` when available.
 Pending entries compete under the same rules without reserved slots or a queue capacity gate.
 Stop collection at the saved time, request and candidate limits.
-Policy 9 can use a smaller pool at the request cap or source exhaustion if at least 35 candidates passed metadata checks.
+At the request cap or source exhaustion, policies 9 and 10 can use at least 35 metadata-qualified candidates.
 Report the pool size and why collection stopped.
 For older rounds, follow the saved pool requirements.
 A complete final list contains ten videos per platform.

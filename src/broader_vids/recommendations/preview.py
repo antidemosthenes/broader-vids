@@ -7,8 +7,11 @@ from broader_vids.learning.service import ensure_model
 from broader_vids.recommendations.learning_snapshot import round_learning
 from broader_vids.preferences import interests_match, screening_states
 from broader_vids.recommendations.quality import cached_quality
-from broader_vids.recommendations.ranking import rank_slate
-from broader_vids.recommendations.relevance import recent_destinations
+from broader_vids.recommendations.ranking import rank_slate, recent_creators
+from broader_vids.recommendations.relevance import (
+    ADAPTIVE_RANKING_POLICY,
+    recent_destinations,
+)
 from broader_vids.storage import utc_now
 
 
@@ -56,6 +59,9 @@ def update_preview(store, run, seconds=5):
                 observations,
                 settings["profile"],
                 settings["weights"],
+                recent=recent_creators(store, run["platform"])
+                if settings.get("ranking_policy_version", 1) >= ADAPTIVE_RANKING_POLICY
+                else None,
                 learning=learning,
                 creator_rules=state.get("creator_rules"),
                 policy_version=settings.get("screening_policy_version", 2),
