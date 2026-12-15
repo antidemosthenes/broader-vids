@@ -82,7 +82,18 @@ export function scoreDetails(item, weights) {
       num(adjustment.final_score) +
       " / 100</td></tr></tbody></table>";
   }
-  if (item.selection_diversity) {
+  const diversity = item.selection_diversity;
+  if (diversity?.version === 2) {
+    html +=
+      '<h4 class="score-heading">Selection order</h4><table><tbody>' +
+      '<tr><th scope="row">Earlier videos with overlapping topics</th><td>' +
+      esc(String(diversity.overlap_count)) +
+      '</td></tr><tr><th scope="row">Topic selection cost</th><td>' +
+      num(diversity.selection_cost) +
+      ' points</td></tr><tr><th scope="row">Selection priority</th><td>' +
+      num(diversity.selection_priority) +
+      '</td></tr></tbody></table><p class="note">The topic cost affects list order only. Your final score stays the same.</p>';
+  } else if (diversity) {
     html +=
       '<p class="note">Topic diversity: ' +
       (item.selection_diversity.relaxed

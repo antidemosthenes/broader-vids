@@ -69,7 +69,6 @@ def collect_batches(
     )
     seen = set(collection["seen"])
     seen.update(item["canonical_id"] for item in state["buffer"])
-    states = screening_states(store, run["platform"])
     from broader_vids.recommendations.learning_snapshot import round_learning
 
     learning = round_learning(store, run)
@@ -205,11 +204,8 @@ def collect_batches(
             require_metrics=False,
         ):
             return False
-        row = store.db.execute(
-            "SELECT payload FROM engagement_snapshots WHERE canonical_id=?",
-            (item["canonical_id"],),
-        ).fetchone()
-        return not row or not metadata_fresh(json.loads(row[0]), run["platform"])
+        snapshot = cached.get(item["canonical_id"])
+        return not snapshot or not metadata_fresh(snapshot, run["platform"])
 
     def release_batch(active):
         if active["index"] < len(active["items"]):
@@ -291,6 +287,18 @@ def collect_batches(
                 active = collection.get("active") or reserve_batch()
                 if active is None:
                     return
+                remaining_items = active["items"][active["index"] :]
+                ids = [item["canonical_id"] for item in remaining_items]
+                states = screening_states(store, run["platform"], ids)
+                cached = {
+                    key: json.loads(payload)
+                    for key, payload in store.db.execute(
+                        """SELECT canonical_id, payload FROM engagement_snapshots
+                           WHERE canonical_id IN (SELECT value FROM json_each(?))""",
+                        (json.dumps(ids),),
+                    )
+                }
+                prefetch = iter(remaining_items)
                 while active["index"] < len(active["items"]):
                     if remaining() <= 0:
                         raise BudgetExhausted(
@@ -299,9 +307,7 @@ def collect_batches(
                     item = dict(active["items"][active["index"]])
                     if shortlist_relevance and "origins" in item:
                         item["origins"] = list(item["origins"])
-                    snapshots.prefetch(
-                        active["items"][active["index"] :], needs_snapshot
-                    )
+                    snapshots.prefetch(prefetch, needs_snapshot)
                     reason = rejection_reason(
                         item,
                         states,
@@ -310,11 +316,7 @@ def collect_batches(
                         require_metrics=False,
                     )
                     if reason is None:
-                        row = store.db.execute(
-                            "SELECT payload FROM engagement_snapshots WHERE canonical_id=?",
-                            (item["canonical_id"],),
-                        ).fetchone()
-                        snapshot = json.loads(row[0]) if row else None
+                        snapshot = cached.pop(item["canonical_id"], None)
                         if not snapshot or not metadata_fresh(
                             snapshot, run["platform"]
                         ):

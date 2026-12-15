@@ -1,18 +1,26 @@
 from collections import Counter
+from heapq import heappop, heappush
 import re
 import unicodedata
 
 from broader_vids.exploration.domains import normalized
 from broader_vids.learning.topic_labels import readable_topics
+from broader_vids.recommendations.relevance import CREATOR_SOURCES
 
 
 SECONDARY_SCHOOL = re.compile(r"高考|高中|\b(?:gaokao|high[- ]school)\b", re.IGNORECASE)
 
 
-def query_keys(item, *, origins=None):
+def query_keys(item, *, origins=None, executed=False, inspection=False):
     keys = set()
     for origin in item.get("origins", []) if origins is None else origins:
         raw = origin.get("query")
+        if executed and origin.get("source") in CREATOR_SOURCES:
+            raw = origin.get("seed_search_query") or origin.get("seed_query") or raw
+        if executed and origin.get("source") == "home":
+            if inspection:
+                keys.add("source:home")
+            continue
         query = normalized(raw) if isinstance(raw, str) else ""
         if query:
             keys.add("query:" + query)
@@ -21,23 +29,34 @@ def query_keys(item, *, origins=None):
     return frozenset(keys)
 
 
-def balanced_inspection(ordered, limit):
-    remaining = [(item, query_keys(item)) for item in ordered]
-    selected, counts = [], Counter()
-    while remaining and len(selected) < limit:
-        position = min(
-            range(len(remaining)),
-            key=lambda index: max(
-                (counts[key] for key in remaining[index][1]), default=0
-            ),
-        )
-        item, keys = remaining.pop(position)
+def balanced_inspection(
+    ordered, limit, *, adaptive=False, counts=None, lanes=None, slots=None
+):
+    counts = Counter() if counts is None else counts
+    keys = [
+        query_keys(item, executed=adaptive, inspection=adaptive) for item in ordered
+    ]
+    queue = [(0, index) for index in range(len(keys))]
+    selected = []
+    while queue and len(selected) < limit:
+        lower_bound, index = heappop(queue)
+        item = ordered[index]
+        lane = lanes[item["canonical_id"]] if slots is not None else None
+        if slots is not None and not slots[lane]:
+            continue
+        # Counts only increase, so only the leading candidate needs a fresh count.
+        current = max((counts[key] for key in keys[index]), default=0)
+        if current > lower_bound:
+            heappush(queue, (current, index))
+            continue
         selected.append(item)
-        counts.update(keys)
+        if slots is not None:
+            slots[lane] -= 1
+        counts.update(keys[index])
     return selected
 
 
-def signature(item, observation, *, origins=None, destinations=()):
+def signature(item, observation, *, origins=None, destinations=(), executed=False):
     topics = readable_topics(observation.get("topics") or {})
     labels = topics.get("specific", []) if topics.get("confidence") != "low" else []
     primary = labels[0] if labels and isinstance(labels[0], str) else ""
@@ -52,7 +71,7 @@ def signature(item, observation, *, origins=None, destinations=()):
         if isinstance(value, str)
     )
     return {
-        "queries": query_keys(item, origins=origins),
+        "queries": query_keys(item, origins=origins, executed=executed),
         "destinations": frozenset(destinations),
         "primary": primary,
         "formats": frozenset({"secondary_school"}) if curriculum else frozenset(),

@@ -8,8 +8,11 @@ import tempfile
 from broader_vids.evidence.media import EvidencePending, public_error
 from broader_vids.http import AccessPaused, BudgetExhausted
 from broader_vids.recommendations.budgets import model_call_count, screening_call_limit
-from broader_vids.recommendations.collection_policy import collection_lane
+from broader_vids.recommendations.collection_policy import LANES, collection_lane
+from broader_vids.recommendations.diversity import balanced_inspection
 from broader_vids.recommendations.relevance import (
+    ADAPTIVE_RANKING_POLICY,
+    RELEVANCE_RESERVE,
     EXECUTED_QUERY_POLICY,
     SHORTLIST_RELEVANCE_POLICY,
     matched_origins,
@@ -142,6 +145,9 @@ def screen_search_batch(
     shortlist_stage = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
     fields = ("matches", "uncertain") if shortlist_stage else ("matches",)
     original_items = items = active["eligible"]
+    start = active.get("batch_start", 0)
+    if "batch_end" in active:
+        items = items[: active["batch_end"]]
     if not use_executed_query:
         items = [
             {**item, "origins": [dict(origin) for origin in item.get("origins", [])]}
@@ -157,19 +163,14 @@ def screen_search_batch(
             dict.fromkeys(intent for values in scopes for intent in values)
         )
     }
-    videos = {
-        index: _video(item, index, [intent_ids[intent] for intent in local])
-        for index, (item, local) in enumerate(zip(items, scopes))
-        if local
-    }
     decisions = active.setdefault("search_decisions", {})
     pending = {
-        index: video for index, video in videos.items() if str(index) not in decisions
-    }
-    if pending and active.get("search_attempts", 0) < 4:
-        runner = runner or worker_runner(
-            settings, cancelled=runtime.cancelled if runtime else None
+        index: _video(
+            items[index], index, [intent_ids[intent] for intent in scopes[index]]
         )
+        for index in range(start, len(items))
+        if scopes[index] and str(index) not in decisions
+    }
     instructions = INSTRUCTIONS.format(
         query_guidance=EXECUTED_QUERY_GUIDANCE
         if use_executed_query
@@ -182,13 +183,18 @@ def screen_search_batch(
             else "Return an empty matches list if the metadata does not support any supplied intent. "
         ),
     )
+    call_limit = screening_call_limit(settings, extension=start > 0)
     while pending and active.get("search_attempts", 0) < 4:
-        if model_call_count(state) >= screening_call_limit(settings):
+        if model_call_count(state) >= call_limit:
             if shortlist_stage:
                 break
             raise BudgetExhausted(
                 "Search relevance screening reached its model-call allowance before filling the eligible pool.",
                 resource="model_calls",
+            )
+        if runner is None:
+            runner = worker_runner(
+                settings, cancelled=runtime.cancelled if runtime else None
             )
         used_intents = {
             key for video in pending.values() for key in video["intent_ids"]
@@ -356,6 +362,10 @@ def select_shortlist(store, run, active, limit, remaining, save, *, runtime=None
     lanes = Counter(
         collection_lane(item, profile) for item in active["eligible"][:limit]
     )
+    if run["settings"].get("ranking_policy_version", 1) >= ADAPTIVE_RANKING_POLICY:
+        return _expand_shortlist(
+            store, run, active, limit, lanes, remaining, save, runtime
+        )
     screened = screen_search_batch(store, run, active, remaining, save, runtime=runtime)
     screened.sort(key=lambda item: item["search_relevance_pending"])
     selected, alternates = [], []
@@ -367,3 +377,112 @@ def select_shortlist(store, run, active, limit, remaining, save, *, runtime=None
         else:
             alternates.append(item)
     return [*selected, *alternates[: limit - len(selected)]]
+
+
+def _choose_inspections(screened, lanes, targets, limit):
+    ordered = sorted(
+        screened, key=lambda item: (-item["inspection_priority"], item["canonical_id"])
+    )
+    counts, slots = Counter(), Counter(targets)
+    selected = []
+    for pending in (False, True):
+        group = [
+            item for item in ordered if item["search_relevance_pending"] == pending
+        ]
+        if not group:
+            continue
+        available = Counter(lanes[item["canonical_id"]] for item in group)
+        # Each unfilled slot can transfer once to the other group.
+        for lane, other in (LANES, LANES[::-1]):
+            transfer = min(
+                max(0, slots[lane] - available[lane]),
+                max(0, available[other] - slots[other]),
+            )
+            slots[lane] -= transfer
+            slots[other] += transfer
+        selected.extend(
+            balanced_inspection(
+                group,
+                limit - len(selected),
+                adaptive=True,
+                counts=counts,
+                lanes=lanes,
+                slots=slots,
+            )
+        )
+        if len(selected) == limit:
+            break
+    return selected
+
+
+def _expand_shortlist(store, run, active, limit, targets, remaining, save, runtime):
+    state, settings = run["state"], run["settings"]
+    ranked = active["eligible"]
+    end = active.setdefault("batch_end", min(limit + RELEVANCE_RESERVE, len(ranked)))
+    active.setdefault("batches", 1)
+    while True:
+        screened = screen_search_batch(
+            store, run, active, remaining, save, runtime=runtime
+        )
+        lanes = {
+            item["canonical_id"]: collection_lane(item, settings["profile"])
+            for item in screened
+        }
+        confirmed = Counter(
+            lanes[item["canonical_id"]]
+            for item in screened
+            if not item["search_relevance_pending"]
+        )
+        if all(confirmed[lane] >= targets[lane] for lane in LANES):
+            stopped = "allocation_filled"
+            break
+        if end == len(ranked):
+            stopped = "pool_exhausted"
+            break
+        if model_call_count(state) >= screening_call_limit(settings, extension=True):
+            stopped = "screening_allowance"
+            break
+        start = end
+        end = min(start + 25, len(ranked))
+        active.update(
+            batch_start=start,
+            batch_end=end,
+            search_attempts=0,
+            batches=active["batches"] + 1,
+        )
+        save()
+
+    selected = _choose_inspections(screened, lanes, targets, limit)
+    actual = Counter(lanes[item["canonical_id"]] for item in selected)
+    state["inspection_summary"] = {
+        "batches": active["batches"],
+        "model_calls": state.get("screening_model_calls", 0),
+        "search_decisions": len(active["search_decisions"]),
+        "missing_decisions": sum(
+            bool(search_intents(item, use_executed_query=True)) for item in ranked[:end]
+        )
+        - len(active["search_decisions"]),
+        "considered": end,
+        "unchecked": len(ranked) - end,
+        "confirmed": sum(confirmed.values()),
+        "pending": len(screened) - sum(confirmed.values()),
+        "rejected": end - len(screened),
+        "home_only": sum(
+            bool(item.get("origins"))
+            and all(o.get("source") == "home" for o in item["origins"])
+            for item in selected
+        ),
+        "target": {lane: targets[lane] for lane in LANES},
+        "actual": {lane: actual[lane] for lane in LANES},
+        "stop_reason": stopped,
+    }
+    chosen = {item["canonical_id"] for item in selected}
+    for index, item in enumerate(ranked):
+        key = item["canonical_id"]
+        if key not in chosen and key not in state["screening_rejections"]:
+            state["rejections"][key] = (
+                "relevance_not_checked"
+                if index >= end
+                else "lower_screening_priority_or_query_diversity"
+            )
+    return selected

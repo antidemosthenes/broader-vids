@@ -105,7 +105,7 @@ flowchart LR
   V -- Continue this round --> B
   B --> C[Collect 100 videos passing hard metadata floors]
   P[Pending recommendations] --> C
-  C --> D[35 inspection candidates per platform]
+  C --> D[Up to 35 inspection candidates per platform]
   D --> E[Captions and selected frames]
   E --> F[Quality and full ranking]
   F --> G[10 recommendations per platform]
@@ -125,9 +125,12 @@ Each round retains its saved host. Cancellation and deadlines stop owned worker 
 New runs save that pair and pass it to planning and assessment CLI workers.
 `recommendations/collection.py` continues candidate collection until 100 pass `screening.py` duration and raw engagement floors, or a saved limit stops collection.
 Screening policy 5 combines metadata screening with learned interest and balances query coverage across thirty-five content-assessment slots.
-Final selection favors distinct narrow topics and queries before it compares full scores.
-`recommendations/diversity.py` implements these deterministic selection rules.
-An insufficient range of assessed topics permits repeats and records the relaxation in each affected selection.
+Ranking policy 10 uses the shared duration formula in ranking.py for inspection priority and final scoring.
+The relevance worker checks the first 50 candidates after collection. It can check two more groups of 25.
+The checkpoint retains the ordered candidates, batch boundaries, attempt counts, and decisions by stable index.
+The first 35 candidates determine the group targets. Recovery derives the same targets from the saved order and profile.
+The inspection selector balances surviving queries and groups Home results under one key.
+Final selection applies a bounded topic cost. Preview and publication use the same recent creator counts.
 Each new round saves one learning-model reference for screening, preview, and final selection.
 Resumed rounds retain their saved plan, policies, and remaining allowances.
 Refill records retain query origins and anchors even when the discovery cache reaches its separate limit.
@@ -347,7 +350,7 @@ Access failures cancel queued retrieval before another YouTube collector starts.
 The gate preserves request pacing and prevents concurrent reservation of the last request slot.
 Platform locks prevent conflicting recommendation jobs.
 Separate startup reservations cover CLI readiness checks, round creation, execution, and reporting.
-YouTube and Bilibili requests reserve their platforms in a fixed order.
+YouTube and Bilibili requests reserve their platforms in the same order.
 The CLI releases each reservation when the request ends.
 Short database transactions protect user actions and final result writes.
 Dashboard lookup checks recommendation rounds from newest to oldest and stops at the first usable list.
@@ -358,7 +361,7 @@ Rounds with alignment version 1 retain their original instructions and cache ide
 Older builds reject new alignment-version-2 rounds during recovery.
 The mapping cache identity includes policy 2 when applicable.
 A policy change can require text-only mapping without repeating visual assessment.
-New rounds freeze ranking policy 5 for short-video, portrait, and recorded-course deductions.
+New rounds freeze ranking policy 10 for short-video, portrait, and recorded-course deductions.
 Recovery uses the ranking policy saved in each round.
 Adjustment records retain format 2. Policy 4 adds portrait deduction and verified dimensions.
 Policy 5 adds the course-series deduction and its verified metadata and classification.
@@ -369,7 +372,7 @@ Its cache identity includes the eligible series metadata. Quality evidence remai
 The batch requests course records only for eligible multipart archives.
 Interest matches and course classifications have separate validation. Retries preserve valid results from either task.
 Classification uses the same worker limits, retries, temporary-directory cleanup, and token accounting as content alignment.
-Saved policies 1–4 retain their previous ranking behavior.
+Saved policies 1–9 retain their previous ranking behavior.
 New media verification reads decoded FFmpeg output dimensions after automatic rotation.
 Quality-cache results carry saved dimensions into ranking, including after full-media cleanup.
 A retained, verified frame supplies the orientation for older cached dimensions.
@@ -405,19 +408,19 @@ Reports preserve the first failure separately from later cancellation messages.
 Preparation checkpoints record transfer progress for interrupted-byte accounting.
 Unknown usage retains an explicit upper bound.
 Paused assessment and alignment stages can retain a provisional preview without creating exposure history.
-Previews use the saved ranking policy and validated interest mappings.
+Previews use the saved ranking policy and accepted interest mappings.
 Their video-state lookup reads only inspection candidates.
 Batch heartbeats and live elapsed calculations keep progress reports current.
 
 ## Notification delivery
 
-Setup and the dashboard save ntfy settings in the selected profile's database. Setup reads the topic from standard input and returns only the setup status. The dashboard shows the active address through its authenticated settings response. Preference transfer excludes ntfy settings and delivery status.
+Setup and the dashboard save ntfy settings in the selected profile's database. Setup reads the topic from standard input and returns only the setup status. The authenticated settings response includes the active address. Preference transfer excludes ntfy settings and delivery status.
 
 If the user enables delivery, publication queues message parts for each nonempty platform list. This includes published partial lists. The publication transaction commits the queue with the list. Provisional previews never queue messages.
 
 After publication commits, the delivery step sends plain text over HTTPS to the saved public ntfy.sh topic. The step runs independently of host Stop hooks. Each part contains at most 4096 UTF-8 bytes. Parts preserve recommendation order and include each video's rank, title, and canonical link.
 
-The dashboard shows delivery status and can retry failed or unconfirmed parts. Each retry skips parts with a confirmed send. Disabling delivery or changing the topic cancels remaining unsent parts. Delivery failures leave the published list and its chat output available.
+The dashboard displays delivery status and can retry failed or unconfirmed parts. Each retry skips parts that the server already accepted. Disabling delivery or changing the topic cancels remaining unsent parts. Delivery failures leave the published list and its chat output available.
 
 ## Evidence lifetime
 

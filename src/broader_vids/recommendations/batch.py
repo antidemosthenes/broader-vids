@@ -25,6 +25,7 @@ from broader_vids.recommendations.service import (
 )
 from broader_vids.recommendations.reports import (
     recommendation_report,
+    save_recommendation_report,
     write_recommendation_report,
 )
 from broader_vids import notifications
@@ -352,8 +353,8 @@ def batch_report(store, identifier):
         "platforms": platforms,
     }
     atomic_json(root / "report.json", report)
-    for child in run["state"]["children"].values():
-        write_recommendation_report(store, child)
+    for result in platforms.values():
+        save_recommendation_report(store, result)
     sections = [report["reason"]]
     if report["status"] == "paused":
         sections.append(

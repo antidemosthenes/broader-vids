@@ -18,7 +18,7 @@ Setup preserves the existing profile unless you explicitly request Reset or Clea
 
 First-time setup introduces chat recommendations and the local dashboard.
 Choose the included starter preset, enter interests manually, or import preferences.
-The preset uses a sanitized copy of a read-only export validated for preference format 4, model 8, and feature 1.
+The preset uses a sanitized copy of a read-only export in preference format 4, model 8, and feature 1.
 Setup does not change the source export. Selecting the starter preset does not require Reset.
 An import asks for the full local JSON file path.
 For an existing profile, choose whether to keep or change its preferences.
@@ -58,7 +58,8 @@ Any blank topic, subject, depth, or quality rating makes a video incomplete.
 Watched status does not change this count.
 The report separates unrated videos from partially rated videos.
 The dashboard shows a saved count such as **2/4 rated** for partial feedback.
-**Reviewed** means all four rating groups have saved feedback. The Save button identifies an unrated group. Fully rated recommendations are marked watched. A manual unwatched choice remains until you mark the video watched.
+**Reviewed** means you saved all four ratings. The Save button identifies an unrated group.
+The dashboard marks fully rated recommendations as watched. A manual unwatched choice remains until you mark the video watched.
 Choose **Open dashboard and stop** or **Continue this round**.
 The dashboard choice ends the request until you invoke recommendations again.
 Continuing leaves blank ratings unchanged and permits only this new round.
@@ -110,7 +111,7 @@ A shared batch deduplicates new topic proposals across platforms at its baseline
 It does not force the platforms to choose different topics.
 
 Legacy rounds retain their saved policies when they resume.
-New rounds use rotation version 2 and ranking policy 5.
+New rounds use rotation version 2 and ranking policy 10.
 The language rule changes search text, not interest labels or hierarchy levels.
 Existing topic labels and aliases stay stable as the hierarchy grows.
 The engine converts Traditional Chinese keywords to Simplified Chinese and rejects incompatible scripts before a keyword search.
@@ -184,21 +185,26 @@ flowchart TD
   H --> I{"Pool is full or collection reached a limit?"}
   I -- "More candidates available" --> C
   I -- "Stopped with fewer than 35" --> P
-  I -- "Full or stopped with at least 35" --> J["Rank up to 50 candidates with query diversity"]
-  J --> RS["Check relevance and select up to 35 for inspection"]
+  I -- "Full or stopped with at least 35" --> J["Rank the pool by query coverage and duration-adjusted priority"]
+  J --> Mix["Save the group mix of the first 35"]
+  Mix --> First["Check relevance for up to 50 candidates"]
+  First --> Need{"Need replacements and have candidates and model calls?"}
+  Need -- Yes --> More["Check the next 25 candidates"]
+  More --> Need
+  Need -- No --> RS["Rebalance supported queries and select up to 35"]
   RS --> K["Reuse valid quality evidence or prepare captions and frames for AI assessment"]
   K -- "Access challenge or exhausted run allowance" --> P
   K -- "Candidate failure: continue other inspections" --> K
   K --> L["Recheck duration and exclusions and require assessed quality of at least 60"]
   L --> LA["Align assessed content with saved interests and resolve uncertain search matches"]
-  LA --> M["Prefer the lowest topic and query overlap; compare full scores after duration adjustment"]
+  LA --> M["Apply deductions and destination cooldown, then order by score minus topic cost"]
   M --> N["Publish up to 10 recommendations for this platform"]
   P --> O["Show a provisional preview when eligible assessments exist"]
 ```
 
 Known exclusions include watched or dismissed videos, excluded creators, and excluded metadata tags.
 The engine repeats these checks after metadata retrieval, which can reveal an excluded creator or tag.
-It rejects a known short video before a detailed metadata request.
+The engine rejects known durations of 60 seconds or less before a detailed metadata request.
 Bilibili listings with ambiguous duration require resolution of the selected part first.
 Duplicate videos do not increase the eligible count.
 When the candidate pool ends, collection tries saved search continuations within the remaining limits.
@@ -215,7 +221,7 @@ Worker cookies do not appear in reports or model inputs.
 An incomplete YouTube player response can receive one retry through the same request path.
 Both attempts consume the existing time and request allowances.
 Identity mismatches and explicit sign-in or access denials pause the route without an automatic retry.
-If YouTube asks the anonymous client to confirm it is human, wait about a minute.
+If YouTube requests a human check for the anonymous client, wait about a minute.
 You can then ask to continue without opening the video.
 If the check repeats, use the video link to check for a prompt.
 Broader Vids does not use your browser sign-in.
@@ -230,13 +236,13 @@ A video with a qualifying familiar origin counts once in the familiar group.
 These source labels do not establish a preference or prove the video's topic.
 Each completed batch contributes its highest screening scores only to missing slots in the corresponding group.
 Later batches allocate more raw candidates to the group with the larger deficit.
-Policy 9 scans at most twice the number of missing slots in each group per batch.
+Policies 9 and 10 scan at most twice the number of missing slots in each group per batch.
 Rejected exploratory candidates cannot create extra familiar slots.
 Use existing discovered candidates before requesting more pages.
 When a group lacks candidates, continue its saved search queries.
 Repeated pages or continuation cursors stop that query instead of repeating its videos.
 A batch can contain fewer than 100 raw candidates.
-Policy 9 lets up to four creator-only results per creator enter metadata screening.
+Policies 9 and 10 let up to four creator-only results per creator enter metadata screening.
 The total limit is twelve creator-only results per platform.
 A separate search or Home origin qualifies a candidate without this limit.
 An archive origin needs a topic query or topic label.
@@ -250,21 +256,27 @@ Otherwise, it uses a broad-subject estimate when available.
 Unknown context receives a neutral value of 50.
 Screening uses verified video context and does not infer quality.
 Use depth only when the engine verifies the video level.
-Ranking policy 9 uses metadata checks to fill the pool.
-The engine ranks up to fifty candidates with query diversity for the text-only relevance check.
-The fifty include up to fifteen alternates for the thirty-five inspection slots.
-The check uses titles, descriptions, and tags to verify the main subject and purpose.
+The engine completes metadata collection before it checks search relevance.
+Policy 10 ranks the pool by query coverage and duration-adjusted inspection priority.
+The first 35 positions set the target mix of familiar and exploratory videos.
+The engine checks up to 50 top-ranked candidates for relevance.
+If supported matches cannot fill the target groups, it checks up to two more batches of 25.
+It uses only the existing pool and the remaining screening allowance.
+Saved policy 9 stops after the first batch.
+
+The engine checks the main subject and purpose against titles, descriptions, and tags.
 It uses the selected topic and the query that found the video or creator.
 A general linear algebra lecture can match the fallback query for linear algebra.
 A game trailer qualifies for game design only if it explains design decisions or development.
 An independent Home result can qualify through Home.
 Clear mismatches stop before media preparation.
-The engine prefers confirmed matches and uses alternates from the same group when available.
-An uncertain candidate can use assessed evidence to confirm its relevance before publication.
+The engine prefers supported matches and uses alternates from the same group when available.
 Ranking policies 7 and 8 check relevance during pool collection.
-At each slot, the engine favors queries with fewer selected videos, then the higher applicable screening score.
-All retrieval origins count when a video appears under several queries.
-When only a few queries supply candidates, repeat queries fill the remaining inspection slots.
+Policy 10 balances query coverage again after these checks.
+Rejected origins do not consume inspection slots.
+Home results share one source for inspection. Their subjects can differ.
+When a group lacks supported matches, the other group can supply replacements.
+The engine uses uncertain candidates last. They need evidence of relevance before publication.
 The engine calls no content-quality assessment model during screening.
 Topic planning can use AI earlier, during discovery.
 One frozen learning-model reference supports screening. The engine keeps that reference through continuation, preview, and final selection.
@@ -272,7 +284,7 @@ Feedback saved during a round affects later rounds.
 Equal screening scores use canonical video IDs as the tie-breaker.
 Pending recommendations compete using the same screening rules without guaranteed slots.
 Collection continues through saved searches within request limits, any explicit time allowance, and a 4,000-candidate safety limit.
-At the request cap or source exhaustion, policy 9 can use a smaller pool if it contains at least thirty-five metadata-qualified candidates.
+At the request cap or source exhaustion, policies 9 and 10 can proceed with at least 35 metadata-qualified candidates.
 The report gives the pool size and the reason that collection stopped.
 The default metadata allowance is 320 requests per platform, including blacklist sync and search refills.
 This is a request cap, not a candidate count or a guarantee of 100 accepted videos.
@@ -290,12 +302,10 @@ Access challenges pause the affected platform.
 In a combined round, any platform pause cancels unfinished work on both platforms.
 The report identifies the first platform, stage, and cause. Sibling cancellation messages do not replace this cause.
 Completed lists and saved progress remain available. Continuation requires a new user request.
-Final selection first favors candidates that avoid overlap with earlier picks in the same platform list.
-Overlap uses shared search queries, matching primary content topics, and secondary-school course markers.
-Broad subjects alone do not create overlap.
-If no remaining candidate avoids overlap, the engine chooses the least overlapping candidate, then the highest score.
-Score details identify these relaxed selections.
-This rule adds no model calls and changes no learned score weights.
+The engine subtracts eight points per earlier overlapping video from selection priority, up to 16 points.
+Shared queries, primary topics, secondary-school course markers, or travel destinations can indicate overlap.
+Broad subjects alone do not indicate overlap.
+Score details shows the selection cost separately. The final score excludes this cost.
 Normal publication follows the assessment stage and can contain fewer than ten eligible videos.
 Publishing an assessed subset before that stage finishes requires an explicit request for provisional publication.
 Paused rounds show a provisional preview in chat and the dashboard when verified assessments exist.
@@ -379,7 +389,7 @@ It matches medium- or high-confidence canonical topics.
 The alignment uses assessed content, not query origin.
 Mapping policy 3 classifies the central subject.
 Under ranking policy 6, it also checks search relevance after assessment.
-A suspected or unresolved crime investigation can match crime without confirming any allegation.
+A suspected or unresolved crime investigation can match crime without establishing guilt.
 A brief incidental mention does not establish the video's central subject.
 Confidence describes topic relevance. The rationale retains uncertainty about allegations.
 The alignment preserves existing labels, manual narrow-topic feedback, and depth feedback.
@@ -387,12 +397,13 @@ An interest edit does not trigger a full reassessment.
 
 If alignment fails, the engine retries three times after the initial call.
 It then uses exact saved-interest matches and reports the fallback.
-Ranking policy 9 uses this batch to check unresolved search matches against the assessed content.
+Ranking policies 9 and 10 use this batch to check unresolved search matches against the assessed content.
 A search-only result needs a supported search match before it can enter the final list.
 
-The engine applies a duration deduction after the learned final score: 20 × clamp((300 − t) / 240, 0, 1).
-The deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds freeze ranking policy 9.
+Policy 10 uses a linear deduction for videos shorter than 12 minutes.
+It approaches 30 points near one minute and reaches zero at 12 minutes.
+The engine uses metadata duration for inspection priority and verified playback duration for final scoring.
+It subtracts the deduction once from the calibrated score.
 A continuation keeps its saved query plan and checks the latest published list again before selection.
 Verified portrait dimensions, where height exceeds width, add a five-point final-score deduction.
 The engine uses saved media dimensions and reports both deductions in Score details.
@@ -406,7 +417,7 @@ The response requires course records only for eligible multipart archives.
 Uncertain classifications receive zero deduction and appear in the round report.
 Score details shows the deduction, part count, series duration, and classification reason.
 The adjusted score has a floor of zero.
-The existing evidence quality gate and screening rules remain unchanged.
+The evidence quality threshold remains 60. The final score has no minimum for selection.
 It applies no unrelated-topic quota.
 Unwatched recommendations can appear again.
 Their history remains saved even when they are outside the current list.

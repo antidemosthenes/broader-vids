@@ -10,7 +10,6 @@ from broader_vids.time_budget import (
     validate_optional_limit,
     report_limit,
 )
-from collections import Counter
 from contextlib import contextmanager, nullcontext
 import copy
 import json
@@ -56,11 +55,12 @@ from broader_vids.recommendations.ranking import (
     fair_buffer,
     screen,
     rank_slate,
+    recent_creators,
 )
 from broader_vids.recommendations.quality import (
     cached_quality,
     unscored_quality,
-    compatible_quality,
+    evidence_candidates,
 )
 from broader_vids.learning.feedback import (
     mark_reviewed_watched,
@@ -317,14 +317,7 @@ def _publish_locked(store, run, learning=None, *, prepare_only=False):
         from broader_vids.learning.alignment import aligned_items
 
         candidates = aligned_items(run, candidates)
-        recent = Counter()
-        rows = store.db.execute(
-            "SELECT v.payload FROM recommendation_exposures e JOIN video_state v USING(canonical_id) WHERE v.platform=? ORDER BY e.created_at DESC LIMIT 100",
-            (run["platform"],),
-        ).fetchall()
-        for row in rows:
-            item = json.loads(row[0])
-            recent[item.get("creator_id") or item["canonical_id"]] += 1
+        recent = recent_creators(store, run["platform"])
         relevance_rejections = {}
         state["selected"] = rank_slate(
             candidates,
@@ -488,7 +481,10 @@ def enrich_buffer(store, run, http, remaining, save, runtime=None):
             state.get("creator_rules"),
             policy_version=CURRENT_SCREENING_POLICY,
             limit=limit,
-            reserve=RELEVANCE_RESERVE if check_shortlist else 0,
+            ranking_policy_version=ranking_policy,
+            reserve=RELEVANCE_RESERVE
+            if ranking_policy == SHORTLIST_RELEVANCE_POLICY
+            else 0,
             learning=round_learning(store, run),
         )
         state["rejections"] = {**state.get("screening_rejections", {}), **rejected}
@@ -794,21 +790,9 @@ def execute_recommendation(
                         runtime,
                         quality_lookup=cached_quality,
                     )
-                cache = {}
-                for previous in store.iter_runs(
-                    kind="evidence",
-                    platform=run["platform"],
-                    identities=[item["canonical_id"] for item in state["shortlist"]],
-                ):
-                    if (
-                        previous["settings"].get("kind") == "evidence"
-                        and previous["platform"] == run["platform"]
-                        and not previous["settings"].get("local_media")
-                        and compatible_quality(settings, previous["settings"])
-                    ):
-                        cache.setdefault(
-                            previous["settings"]["identity"]["canonical_id"], []
-                        ).append(previous["id"])
+                cache = evidence_candidates(
+                    store, run, state["shortlist"][state["assessment_index"] :]
+                )
                 while state["assessment_index"] < len(state["shortlist"]):
                     if remaining() < 5:
                         raise BudgetExhausted(
@@ -834,14 +818,8 @@ def execute_recommendation(
                         save()
                         continue
                     context = assessment_context(item)
-                    for previous in reversed(cache.get(key, [])):
-                        if (
-                            context
-                            and store.get(previous)["settings"].get(
-                                "originality_context"
-                            )
-                            != context
-                        ):
+                    for previous, saved_context in cache.get(key, ()):
+                        if context != saved_context:
                             continue
                         observation = cached_quality(store, previous)
                         if observation:

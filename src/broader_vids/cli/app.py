@@ -42,7 +42,7 @@ from broader_vids.recommendations.service import (
 )
 from broader_vids.recommendations.reports import (
     recommendation_report,
-    write_recommendation_report,
+    save_recommendation_report,
 )
 
 
@@ -509,6 +509,7 @@ def main(argv=None):
                                 "recovery": r.get("recovery"),
                                 "remaining_allowances": r["remaining_allowances"],
                                 "counts": r["counts"],
+                                "inspection_summary": r.get("inspection_summary"),
                                 "blacklist_sync": r.get("blacklist_sync", {}),
                             }
                             for p, r in report["platforms"].items()
@@ -609,8 +610,8 @@ def main(argv=None):
                     publish_recommendation(store, run_id, args.allow_incomplete)
                 elif args.command != "report":
                     execute_recommendation(store, run_id, progress=show_progress)
-                path = write_recommendation_report(store, run_id)
                 report = recommendation_report(store, run_id)
+                digest = save_recommendation_report(store, report)
                 emit_recommendation(
                     store.root,
                     {
@@ -619,13 +620,12 @@ def main(argv=None):
                         "status": report["status"],
                         "reason": report["reason"],
                         "counts": report["counts"],
+                        "inspection_summary": report.get("inspection_summary"),
                         "request_budget": report["request_budget"],
                         "remaining_allowances": report["remaining_allowances"],
                         "first_failure": report.get("first_failure"),
                         "recovery": report.get("recovery"),
-                        "digest_path": str(
-                            store.root / "recommendations" / run_id / "digest.md"
-                        ),
+                        "digest_path": str(digest),
                         "blacklist_sync": report.get("blacklist_sync", {}),
                         "model_calls": report["model_calls"],
                         "planning_model_calls": report.get("planning_model_calls", 0),
@@ -634,7 +634,7 @@ def main(argv=None):
                         "download_bytes_is_upper_bound": report.get(
                             "download_bytes_is_upper_bound", False
                         ),
-                        "report_path": str(path),
+                        "report_path": str(digest.with_name("report.json")),
                     },
                     restart_dashboard=restart_dashboard,
                 )

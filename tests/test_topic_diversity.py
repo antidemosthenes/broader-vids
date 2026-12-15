@@ -47,6 +47,56 @@ def rank(records, version=5, **kwargs):
 
 
 class TopicDiversityTests(unittest.TestCase):
+    def test_duration_priority_and_home_balance_are_inspection_only(self):
+        items = [candidate(i, "bilibili") for i in range(1, 5)]
+        for item in items:
+            item.update(
+                origins=[{"source": "home", "family_id": "home"}], duration_seconds=720
+            )
+        items[3]["duration_seconds"] = 61
+        items[0]["origins"] = [{"source": "search", "query": "travel"}]
+        ranked, _ = screen(items, [], {}, {"interests": []}, ranking_policy_version=10)
+        self.assertEqual(
+            [i["video_id"] for i in ranked],
+            [items[i]["video_id"] for i in (2, 0, 1, 3)],
+        )
+        self.assertGreater(ranked[-1]["screening_score"], ranked[0]["screening_score"])
+        self.assertFalse(
+            same_topic(
+                signature(items[1], {}, executed=True),
+                signature(items[2], {}, executed=True),
+            )
+        )
+        creator = {
+            "origins": [
+                {
+                    "source": "creator_archive",
+                    "seed_search_query": "Travel",
+                    "family_id": "one",
+                }
+            ]
+        }
+        self.assertEqual(query_keys(creator, executed=True), {"query:travel"})
+
+    def test_topic_cost_is_bounded_and_does_not_change_scores(self):
+        records = [video(i, "same", "same") for i in range(1, 5)] + [
+            video(5, "other", "other")
+        ]
+        for (item, observation), score in zip(records, [45, 41, 39, 38, 34]):
+            observation["duration_seconds"] = 720
+            item["engagement_score"]["score"] = score
+        result = rank(records, ranking_policy=10)
+        self.assertEqual([i["score"] for i in result], [45, 34, 41, 39, 38])
+        diversity = [i["selection_diversity"] for i in result]
+        self.assertEqual([d["overlap_count"] for d in diversity], [0, 0, 1, 2, 3])
+        self.assertEqual([d["selection_cost"] for d in diversity], [0, 0, 8, 16, 16])
+        self.assertEqual(
+            [d["selection_priority"] for d in diversity], [45, 34, 33, 23, 22]
+        )
+        records[-1][0]["engagement_score"]["score"] = 20
+        self.assertEqual(rank(records, ranking_policy=10)[1]["score"], 41)
+        self.assertEqual(rank(records, ranking_policy=9)[1]["score"], 20)
+
     def test_inspection_covers_available_queries_before_repeating_them(self):
         items = [candidate(index + 1) for index in range(98)]
         for index, item in enumerate(items):

@@ -26,7 +26,7 @@ from broader_vids.recommendations.originality import provenance, assessment_cont
 from broader_vids.recommendations.quality import (
     cached_quality,
     unscored_quality,
-    compatible_quality,
+    evidence_candidates,
 )
 from broader_vids.recommendations.retries import (
     retry_candidate,
@@ -372,18 +372,7 @@ def assess_parallel(
     for key, work in list(inflight.items()):
         reconcile(key, work)
     save()
-    cache = {}
-    for child in store.iter_runs(
-        kind="evidence",
-        platform=run["platform"],
-        identities=[item["canonical_id"] for item in state["shortlist"]],
-    ):
-        if not child["settings"].get("local_media") and compatible_quality(
-            settings, child["settings"]
-        ):
-            cache.setdefault(child["settings"]["identity"]["canonical_id"], []).append(
-                child["id"]
-            )
+    cache = evidence_candidates(store, run, state["shortlist"])
     queue = []
     for item in state["shortlist"]:
         key = item["canonical_id"]
@@ -405,11 +394,10 @@ def assess_parallel(
             continue
         context = assessment_context(item)
         observation = None
-        for child_id in reversed(cache.get(key, [])):
-            child = store.get(child_id)
-            if context and child["settings"].get("originality_context") != context:
+        for child_id, saved_context in cache.get(key, ()):
+            if context != saved_context:
                 continue
-            observation = quality_lookup(store, child["id"])
+            observation = quality_lookup(store, child_id)
             if observation:
                 break
         if observation:

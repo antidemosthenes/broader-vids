@@ -27,10 +27,20 @@ The engine requires a verified playable duration greater than sixty seconds and 
 The saved evidence quality must reach 60 points out of 100.
 For new assessments without a usable transcript, subtract ten points from quality after adding the duration prior, with a floor of zero.
 The same deduction applies to the learned quality component during ranking.
-After the learned final score, subtract 20 × clamp((300 − t) / 240, 0, 1), where t is seconds.
-This deduction is 15 at two minutes, 10 at three, 5 at four, and 0 at five minutes.
-New rounds use ranking policy 5, with a maximum short-video deduction of 20 points.
-Saved policy-2 rounds retain the previous ten-point maximum. Policy-1 rounds retain no duration deduction.
+New rounds use ranking policy 10. For playable duration $t$ in seconds, the short-video deduction is
+
+$$
+P_{\mathrm{short}}(t)=30\max\left(0,\min\left(1,\frac{720-t}{660}\right)\right).
+$$
+
+| Minutes | 2 | 3 | 5 | 8 | 10 | 12 or more |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Points | 27.27 | 24.55 | 19.09 | 10.91 | 5.45 | 0 |
+
+The maximum is 30 points. The engine uses fractional seconds and rounds the deduction to four decimal places.
+Policy 1 has no duration deduction. Policy 2 uses a ten-point maximum.
+Policies 3 through 9 use a twenty-point maximum. Policies 2 through 9 reach zero at five minutes.
+
 Policy 4 also subtracts five final-score points for portrait videos with verified height greater than width.
 The engine adds this deduction to the short-video deduction after learned scoring.
 A square or landscape video receives zero portrait deduction. Unknown dimensions also give zero deduction.
@@ -43,11 +53,8 @@ An unknown classification gives zero deduction and a warning in the round report
 Other multipart content gives zero deduction.
 YouTube playlists and Bilibili collections across separate BV IDs are outside this rule.
 The engine adds all final-score deductions after learned scoring, then clamps the result at zero.
-Saved policies 1–4 retain their previous deductions.
 Eligibility uses evidence quality before these final-score deductions.
-Policy 3 applies the twenty-point short-video rule.
-Clamp the adjusted score at zero.
-The existing evidence quality gate and screening rules do not change.
+No minimum final score applies.
 Audio quality is not a criterion.
 Captions and frames support the four existing content criteria.
 Only rubric-5 evidence is eligible for reuse or new recommendation work.
@@ -110,14 +117,16 @@ The screening model uses verified video context and does not infer quality.
 It uses audience depth only when evidence or the user verifies the video level.
 It does not use speculative quality estimates.
 Screening policy 5 retains the 71 familiar and 29 exploratory eligible-pool targets.
-It also retains thirty-five inspection slots and balances query coverage.
-Inspection selection balances query coverage across thirty-five slots.
-Each slot favors the candidate whose retrieval queries have the fewest existing slots.
-For several query origins, the largest query count applies.
-The applicable screening score and canonical ID resolve ties.
-A missing query uses its retrieval family when available. Unknown sources share no invented group.
-This rule permits repeats when fewer queries can supply candidates.
-Pending entries compete on the same score without guaranteed slots.
+Policy 10 orders the completed pool using the inspection priority $I=S_{\mathrm{screen}}-P_{\mathrm{short}}(t)$.
+Here $t$ is the metadata duration. A negative priority does not exclude the video.
+The engine favors queries with fewer selections. For several origins, the largest count applies.
+Higher inspection priority wins a tie. The canonical ID resolves equal priorities.
+Creator results use the executed seed query when available. Sources without a query can use their retrieval family.
+Home results share an inspection key. That key cannot establish topic overlap.
+
+The first 35 ranked candidates determine the target group mix.
+The engine balances queries again using supported origins and the available group slots.
+Pending entries compete without guaranteed slots.
 A creator exclusion removes eligibility without creating negative feedback.
 Creator IDs determine these exclusions.
 Account names serve only as labels.
@@ -189,7 +198,7 @@ Assessed topic labels remain unchanged.
 
 Mapping policy 2 classifies the video's central subject.
 A crime match can include suspected, alleged, or unresolved crimes when investigation is central to the content.
-The match does not confirm an offense or establish guilt.
+The match does not prove an offense or establish guilt.
 A brief poisoning warning in a pet-care video need not match crime.
 Mapping confidence describes topic relevance, not the probability that an allegation is true.
 The rationale must preserve uncertainty about allegations.
@@ -261,8 +270,8 @@ Randomness enters discovery rather than adding a random final-score bonus.
 This score component measures creator diversity.
 Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
 Under ranking policies 7 and 8, a search candidate must match at least one source intent before admission.
-Policy 9 checks a ranked shortlist and reserve against the selected topic and the query that ran.
-It excludes clear mismatches before assessment and checks uncertain matches with assessed content before selection.
+Policies 9 and 10 check ranked candidates against the selected topic and the query that ran.
+The engine excludes clear mismatches before assessment. It checks uncertain matches against assessed content before selection.
 A close facet can match the subject. An incidental mention or shared category cannot establish relevance.
 An independent Home result can enter through that source.
 Ranking policy 6 checks search relevance after assessment.
@@ -273,13 +282,21 @@ For each candidate, count earlier picks that share a verified query, primary nar
 The engine first prefers countries or territories outside the previous published list on that platform.
 It relaxes this destination preference if it needs the remaining candidates to fill the list.
 A list without that destination ends its cooldown.
-Choose the lowest count first, then the highest full score.
+Policies 1 through 9 prefer the lowest overlap count before comparing scores.
+For policy 10, let $n_i$ count earlier overlapping selections. Count each earlier video once.
+The engine selects the highest priority $U_i$ within the applicable destination group.
+
+$$
+C_i=\min(16,8n_i),\qquad U_i=S_i-C_i.
+$$
+
+A negative priority remains valid. Ties favor the higher final score, fewer overlaps, then the greater canonical ID.
+The cost changes selection order only. It cannot affect displayed scores or feedback learning.
 Primary labels match after normalization, including possessives and multiword phrase containment.
 Broad subject labels do not create a match.
 High-school and Gaokao markers come from titles and metadata tags.
 Missing labels do not create a match.
-A positive overlap count means the rule relaxed to fill the list from the assessed pool.
-The saved `selection_diversity` field records that case.
+The `selection_diversity` record stores the overlap count. Version 2 also stores the cost and selection priority.
 This selection rule changes no quality grade, component weight, or preference posterior.
 It adds no model calls. It cannot guarantee semantic uniqueness when labels or query coverage are incomplete.
 Different videos about the same subject can therefore recur.
@@ -292,8 +309,8 @@ Historical snapshots can retain an older overall adjustment.
 Published historical lists retain their saved scores.
 Later runs use the current model.
 
-Provisional previews use the round's saved ranking policy and validated interest mappings.
-For policies 5 through 7, let $L$ be the final score after learned calibration.
+Provisional previews use the round's saved ranking policy and accepted interest mappings.
+For policies 5 through 10, let $L$ be the final score after learned calibration.
 The published score is
 
 $$
@@ -302,7 +319,7 @@ $$
 
 The course deduction is $P_{\mathrm{course}}=10$ when both course-series conditions hold and classification confidence is medium or high.
 Otherwise, $P_{\mathrm{course}}=0$.
-Each deduction applies once when the saved policy requires it.
+The engine applies no minimum final score. Each deduction applies once to the calibrated score. The engine uses verified playback duration and never adds the inspection priority to this calculation.
 Previews create no recommendation history.
 
 ## 6. Structured feedback

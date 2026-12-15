@@ -169,7 +169,7 @@ uv run --no-sync broader-vids profile import 'C:\Broader Vids Data\preferences.j
 ```
 
 The import command previews the file unless you include `--apply`.
-On Windows, the preview can correct one copied underscore escape in a folder name.
+On Windows, the preview can remove one copied escape before an underscore in a folder name.
 It tries the correction only if the folder named before the escape is missing.
 Use the returned `source_path` for `--apply`.
 Export refuses to overwrite an existing file unless you include `--overwrite`.
@@ -306,7 +306,7 @@ If the host cannot show a supported card or the wait ends without an answer, set
 The optional `notifications` question applies to first-time setup.
 For a Yes answer, the setup skill collects the topic with `notifications_topic`.
 `onboarding notifications yes --topic-stdin` reads one line from standard input. It saves the topic and enables delivery.
-`onboarding notifications no` declines delivery during setup. If the question is unanswered, completion uses the saved delivery setting.
+`onboarding notifications no` declines delivery during setup. If you skip this question, setup uses the saved delivery setting.
 Free-text questions also collect interests, an import-file path, or sign-in troubleshooting details.
 Configure the platform before completion.
 Import preferences or set interests before completion.
@@ -348,7 +348,8 @@ The report separates videos without ratings from partially rated videos.
 Each platform's `videos` array provides the title, URL, and missing dimension IDs for every incomplete video.
 The `dimension_labels` map provides the visible rating-group names.
 The assistant lists these missing groups beside each video in the reminder.
-In the dashboard, **Reviewed** means all four groups have saved feedback. A fully rated recommendation is marked watched unless you chose Mark unwatched. Your unwatched choice remains until you mark it watched.
+In the dashboard, **Reviewed** means you saved all four ratings.
+The dashboard marks the recommendation as watched unless you chose Mark unwatched. Your unwatched choice remains until you mark it watched.
 A partial count such as **2/4 rated** shows incomplete feedback. In the review panel, a brown Save button identifies each group that still needs a rating.
 Unsaved edits do not change the saved count.
 Choose **Open dashboard and stop** to review feedback.
@@ -461,18 +462,25 @@ The report identifies that result as partial.
 Manual publication uses the same content-alignment step as automatic publication.
 It retains the round's saved model settings and remaining allowances.
 If alignment cannot finish, the report shows unresolved mappings and uses exact matches.
-New rounds use subject-matter mapping policy 2. Saved rounds retain their original instructions.
+New rounds use subject-matter mapping policy 3. Saved rounds retain their original instructions.
 A central suspected-crime investigation can match crime while its allegations remain unverified.
 Mapping confidence describes relevance, not factual proof. A brief incidental mention need not produce a match.
 This policy does not rewrite published lists, quality evidence, or saved ratings.
 
 Ranking policy 4 adds a five-point final-score deduction for verified portrait videos.
 Portrait means height greater than width. Unknown dimensions give zero portrait deduction.
-New rounds use ranking policy 5. It also applies the Bilibili course-series rule.
-For multipart videos under one BV ID, it subtracts ten final-score points when content analysis confirms a recorded course.
+New rounds use ranking policy 10. The short-video deduction approaches 30 points at one minute and ends at 12 minutes.
+The Bilibili course rule still applies.
+For multipart videos under one BV ID, it subtracts ten final-score points when content analysis identifies a recorded course.
 The archive must contain at least two parts. Their verified total duration must exceed five hours.
 Unknown course classifications receive zero deduction and appear in the round report.
-Open Score details to inspect the dimensions, deductions, course-series evidence, and final score.
+Open Score details to inspect deductions, the final score, and the separate topic selection cost.
+
+The recommendation report includes an `inspection_summary` after relevance screening.
+Check the target and actual group counts, batches, remaining unchecked candidates, and stop reason.
+The engine checks up to 50 candidates first. It can check two more groups of 25 from the same pool.
+Retries and continuation preserve completed decisions.
+The report separates metadata rejections, missing evidence, and the count that met the quality threshold.
 
 ## Review and rate videos
 
@@ -796,7 +804,7 @@ Add a frame before the augmented assessment, within that limit.
 ## Remove obsolete runtime files
 
 Successful runtime setup removes older managed runtimes and obsolete wheel copies from the selected data directory.
-Cleanup starts only after installation succeeds and the current build receipt is saved.
+Cleanup starts only after the launcher installs the runtime and saves the current build receipt.
 A failed installation preserves the previous runtime and wheel copies.
 The current runtime and its wheel remain available.
 A rollback setup also preserves runtimes and wheels from newer versions.
@@ -929,7 +937,7 @@ Browser tests reuse a browser process within each worker and create a fresh cont
 
 ## Experimental Claude Code installation
 
-Claude Code support is experimental. Static package checks and launcher fixtures cover this path. No Claude CLI installation, skill loading, recommendation, or host acceptance test has been performed. This change does not publish an npm release. Use these commands after an npm release includes the Claude files.
+Claude Code support is experimental. Static package checks and launcher fixtures cover this path. These checks do not cover installation in Claude Code, skill loading, live recommendations, or host acceptance.
 
 Install from npm with the launcher:
 
@@ -1061,7 +1069,7 @@ A denied request returns an error before the command reports a running server.
 A busy preferred port causes the server to select a free port.
 Stop authenticates the registered server before requesting shutdown.
 It does not stop a process based only on a PID or port.
-To stop the server from the dashboard, select **Stop server** and confirm.
+To stop the server from the dashboard, select **Stop server**. Select **Stop server** again in the dialog.
 Open the dashboard from chat to start the server again.
 
 On Windows, the terminal Stop command waits up to five seconds for process exit before reporting `stopped`.
@@ -1080,7 +1088,7 @@ The engine sends a plain-text HTTPS POST after it publishes each nonempty final 
 Select **Test** to send one test message to the active saved topic. Check your subscribed device after ntfy accepts the message. Select **Send to ntfy** above a current published list to send that platform's list again. A manual send uses the active topic and the original list order. It can repeat an automatic delivery. Test and manual sends report their results next to the controls.
 
 **Recent deliveries** shows the three latest automatic deliveries for each platform. The system discards older queued message parts and keeps small delivery receipts to prevent duplicate sends.
-Each delivery attempt stops starting new parts after ten seconds. When delivery is on, select **Retry** for a pending, failed, or unconfirmed delivery. Broader Vids skips confirmed parts. Retrying an unconfirmed part may send a duplicate. The device notification feature works independently of host Stop hooks.
+Each delivery attempt stops starting new parts after ten seconds. When delivery is on, select **Retry** for a pending, failed, or unconfirmed delivery. Broader Vids skips parts that the server already accepted. Retrying an unconfirmed part may send a duplicate. The device notification feature works independently of host Stop hooks.
 
 ### Prepare a release
 
@@ -1149,7 +1157,7 @@ Retries resolve a tagged version commit back to its tested merge source.
 They reuse a release when its recorded source commit matches that source.
 An existing tag must have the expected parent and exact release tree.
 Rerunning publication cannot repair a tag with mismatched manifest versions.
-Keep that tag and merge a corrected main update to release a later version.
+Keep that tag and merge the repair into `main` to release a later version.
 The bot version commit does not allocate a second version.
 GitHub does not start another push workflow for a commit pushed with the workflow's `GITHUB_TOKEN`.
 See [GitHub's trigger rules](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
@@ -1299,7 +1307,7 @@ If PATH has no CLI, it can inspect the running Windows desktop app for its bundl
 A successful desktop result gives the path for `BROADER_VIDS_CODEX_EXE`.
 Set this variable in the launcher process environment to use the bundled CLI for setup and recommendations.
 An app update can change the path. Run the check without the old process variable to find the current executable.
-The version check does not verify sign-in.
+The version check does not test sign-in.
 If UV starts but fails, use its error output and the reported setup stage to identify the cause.
 If setup reports `EPERM` or `EACCES`, check the reported operation and path.
 If the session can request access, request access to the reported path or executable.
@@ -1492,7 +1500,7 @@ They do not measure isolated model inference time.
 Paused rounds can show a provisional preview in the digest and dashboard.
 The dashboard labels the preview and allows ratings before publication.
 That preview does not publish recommendations or change pending membership.
-It uses the saved duration deduction and any validated interest mappings.
+It uses the saved duration deduction and any accepted interest mappings.
 A pause during interest alignment can also retain this preview.
 
 Scorecard schemas and validators use the same topic-label length bound of 120 characters.

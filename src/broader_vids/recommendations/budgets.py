@@ -27,9 +27,11 @@ def model_call_count(state):
     )
 
 
-def screening_call_limit(settings):
+def screening_call_limit(settings, *, extension=False):
     available = assessment_call_limit(settings)
     target = settings["inspection_limit"]
+    if extension:
+        return max(0, available - target)
     return max(available - target, available // 4, min(3, available))
 
 

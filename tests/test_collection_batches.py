@@ -100,6 +100,44 @@ class CollectionBatchTests(unittest.TestCase):
             snapshot_collector=self.snapshot,
         )
 
+    def test_cached_batch_fetches_only_missing_and_expired_snapshots(self):
+        values = [item(i, "familiar" if i < 71 else "exploratory") for i in range(100)]
+        run = self.run_data(values)
+        snapshots = []
+        for i, value in enumerate(values[:-1]):
+            data = {
+                **value["engagement"],
+                "duration_seconds": 300,
+                "observed_at": utc_now() if i else "2020-01-01T00:00:00Z",
+            }
+            snapshots.append((value["canonical_id"], json.dumps(data)))
+        with self.store.db:
+            self.store.db.executemany(
+                "INSERT INTO engagement_snapshots VALUES(?,?)", snapshots
+            )
+        queries = []
+        self.store.db.set_trace_callback(
+            lambda sql: queries.append(sql)
+            if "FROM engagement_snapshots" in sql
+            else None
+        )
+        try:
+            collect_eligible_buffer(
+                self.store,
+                run,
+                None,
+                lambda: 100,
+                lambda: None,
+                snapshot_collector=self.snapshot,
+            )
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual(len(queries), 1)
+        self.assertCountEqual(
+            self.fetched, [values[i]["canonical_id"] for i in (0, -1)]
+        )
+        self.assertEqual(len(run["state"]["buffer"]), 100)
+
     def test_repeated_batches_fill_deficient_lanes_with_their_best_survivors(self):
         familiar = [
             item(i + 1, "familiar", 0 if i < 20 else 100 + i) for i in range(200)
@@ -399,7 +437,7 @@ class CollectionBatchTests(unittest.TestCase):
             value["origins"].append(
                 {"source": "creator_archive", "creator_id": "unseeded"}
             )
-        run = self.run_data(candidates, max_requests=20)
+        run = self.run_data(candidates, max_requests=20, ranking_policy=9)
         calls = []
         dropped = set()
 
@@ -475,6 +513,142 @@ class CollectionBatchTests(unittest.TestCase):
         )
         self.assertEqual(len(state["screening_rejections"]), 20)
         self.assertNotIn("shortlist_relevance", state)
+
+    def test_late_relevance_expands_only_for_missing_slots_and_resumes(self):
+        from broader_vids.recommendations.service import enrich_buffer
+
+        for rejected, sizes in ((0, [50]), (31, [50, 25, 1]), (70, [50, 25, 1, 25])):
+            with self.subTest(rejected=rejected):
+                candidates = [
+                    item(i, "familiar" if i <= 71 else "exploratory")
+                    for i in range(1, 101)
+                ]
+                for value in candidates:
+                    value["origins"][0].update(source="search", query="one query")
+                run = self.run_data(candidates)
+                calls = []
+
+                def runner(prompt, *_):
+                    videos = json.loads(prompt.splitlines()[1])["videos"]
+                    calls.append([row["index"] for row in videos])
+                    if len(calls) == 2:
+                        videos = videos[:-1]
+                    if len(calls) == 3 and rejected == 31:
+                        raise EvidencePending(
+                            "Interrupted", scope="run", category="authentication"
+                        )
+                    return {
+                        "videos": [
+                            {
+                                "index": row["index"],
+                                "matches": row["intent_ids"]
+                                if row["index"] >= rejected
+                                else [],
+                                "uncertain": [],
+                            }
+                            for row in videos
+                        ]
+                    }, None
+
+                def enrich(saved):
+                    enrich_buffer(
+                        self.store,
+                        saved,
+                        None,
+                        lambda: 100,
+                        lambda: self.store.save(saved),
+                    )
+
+                with (
+                    patch(
+                        "broader_vids.recommendations.service.collect_snapshot",
+                        self.snapshot,
+                    ),
+                    patch(
+                        "broader_vids.recommendations.relevance_screening.worker_runner",
+                        return_value=runner,
+                    ),
+                ):
+                    if rejected == 31:
+                        with self.assertRaisesRegex(EvidencePending, "Interrupted"):
+                            enrich(run)
+                        run = self.store.get(run["id"])
+                        self.assertEqual(
+                            len(
+                                run["state"]["shortlist_relevance"]["search_decisions"]
+                            ),
+                            74,
+                        )
+                        self.assertEqual(calls[-1], [74])
+                    enrich(run)
+                state = run["state"]
+                self.assertEqual(
+                    [len(c) for c in calls], sizes + ([1] if rejected == 31 else [])
+                )
+                self.assertEqual(len(state["shortlist"]), min(35, 100 - rejected))
+                self.assertEqual(state["screening_model_calls"], len(calls))
+                summary = state["inspection_summary"]
+                self.assertEqual(summary["rejected"], rejected)
+                self.assertEqual(summary["considered"] + summary["unchecked"], 100)
+                self.assertEqual(summary["target"], {"familiar": 35, "exploratory": 0})
+                self.assertEqual(state["relevance_checked"], summary["considered"])
+                self.assertEqual(
+                    len({i["canonical_id"] for i in state["shortlist"]}),
+                    len(state["shortlist"]),
+                )
+                self.assertTrue(all(i["search_screened"] for i in state["shortlist"]))
+                self.assertNotIn("shortlist_relevance", state)
+                self.assertEqual(
+                    list(
+                        (self.store.root / "recommendations" / run["id"]).glob(
+                            "relevance-*"
+                        )
+                    ),
+                    [],
+                )
+
+    def test_relevance_reserves_assessments_and_fills_gaps_with_confirmed_matches(self):
+        from broader_vids.recommendations.relevance_screening import select_shortlist
+
+        candidates = [
+            item(i, "familiar" if i < 20 else "exploratory") for i in range(100)
+        ]
+        for i, value in enumerate(candidates):
+            value.update(inspection_priority=100 - i)
+            value["origins"][0].update(source="search", query=f"query {i % 7}")
+        run = self.run_data(candidates)
+        run["settings"]["max_assessments"] = 38
+        run["state"].update(
+            screening_rejections={}, rejections={}, planning_model_calls=1
+        )
+
+        def respond(prompt, *_):
+            return {
+                "videos": [
+                    {
+                        "index": row["index"],
+                        "matches": row["intent_ids"] if row["index"] >= 10 else [],
+                        "uncertain": row["intent_ids"] if row["index"] < 10 else [],
+                    }
+                    for row in json.loads(prompt.splitlines()[1])["videos"]
+                ]
+            }, None
+
+        with patch(
+            "broader_vids.recommendations.relevance_screening.worker_runner",
+            return_value=respond,
+        ):
+            selected = select_shortlist(
+                self.store, run, {"eligible": candidates}, 35, lambda: 60, lambda: None
+            )
+        summary = run["state"]["inspection_summary"]
+        self.assertEqual(summary["target"], {"familiar": 20, "exploratory": 15})
+        self.assertEqual(summary["actual"], {"familiar": 10, "exploratory": 25})
+        self.assertEqual(
+            (summary["stop_reason"], summary["model_calls"], summary["unchecked"]),
+            ("screening_allowance", 1, 50),
+        )
+        self.assertTrue(all(i["search_screened"] for i in selected))
 
     def test_rediscovered_pending_video_keeps_its_direct_origin_at_creator_cap(self):
         from broader_vids.recommendations.service import execute_recommendation

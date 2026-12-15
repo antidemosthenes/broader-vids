@@ -112,6 +112,12 @@ def dashboard_fixture(*, provisional=False):
                             "final_score": 80,
                         }
                         if index == 3:
+                            item["selection_diversity"] = {
+                                "version": 2,
+                                "overlap_count": 1,
+                                "selection_cost": 8,
+                                "selection_priority": 72,
+                            }
                             item["ranking_adjustments"].update(
                                 score_before_duration_penalty=100,
                                 course_series_penalty=10,
@@ -565,6 +571,11 @@ class DashboardFeedbackTests(unittest.TestCase):
             expect(
                 page.locator("#details-dialog").get_by_role(
                     "row", name="Final score 80.00 / 100", exact=True
+                )
+            ).to_be_visible()
+            expect(
+                page.locator("#details-dialog").get_by_role(
+                    "row", name="Selection priority 72.00", exact=True
                 )
             ).to_be_visible()
             page.keyboard.press("Escape")

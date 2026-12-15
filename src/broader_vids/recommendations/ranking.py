@@ -8,6 +8,7 @@ from broader_vids.recommendations.originality import provenance
 from broader_vids.creators import excluded
 from broader_vids.recommendations.series import long_series
 from broader_vids.recommendations.relevance import (
+    ADAPTIVE_RANKING_POLICY,
     EXECUTED_QUERY_POLICY,
     RELEVANCE_RANKING_POLICY,
     SCREENING_RELEVANCE_POLICY,
@@ -23,7 +24,7 @@ from broader_vids.recommendations.screening import (
 )
 
 
-CURRENT_RANKING_POLICY = SHORTLIST_RELEVANCE_POLICY
+CURRENT_RANKING_POLICY = ADAPTIVE_RANKING_POLICY
 SUPPORTED_RANKING_POLICIES = (
     1,
     2,
@@ -33,6 +34,7 @@ SUPPORTED_RANKING_POLICIES = (
     RELEVANCE_RANKING_POLICY,
     SCREENING_RELEVANCE_POLICY,
     EXECUTED_QUERY_POLICY,
+    SHORTLIST_RELEVANCE_POLICY,
     CURRENT_RANKING_POLICY,
 )
 
@@ -72,6 +74,26 @@ def fair_buffer(items, limit):
     return result
 
 
+def short_video_penalty(seconds, policy):
+    if policy < 2:
+        return 0
+    if policy >= ADAPTIVE_RANKING_POLICY:
+        cap, cutoff = 30, 720
+    else:
+        cap, cutoff = (10 if policy == 2 else 20), 300
+    return round(cap * max(0, min(1, (cutoff - seconds) / (cutoff - 60))), 4)
+
+
+def recent_creators(store, platform):
+    rows = store.db.execute(
+        """SELECT COALESCE(NULLIF(json_extract(v.payload, '$.creator_id'), ''), v.canonical_id)
+           FROM recommendation_exposures e JOIN video_state v USING(canonical_id)
+           WHERE v.platform=? ORDER BY e.created_at DESC, e.rowid DESC LIMIT 100""",
+        (platform,),
+    )
+    return Counter(row[0] for row in rows)
+
+
 def screen(
     items,
     pending,
@@ -82,9 +104,13 @@ def screen(
     policy_version=5,
     limit=DEFAULT_INSPECTION_LIMIT,
     reserve=0,
+    ranking_policy_version=1,
     learning=None,
 ):
-    if policy_version != CURRENT_SCREENING_POLICY:
+    if (
+        policy_version != CURRENT_SCREENING_POLICY
+        or ranking_policy_version not in SUPPORTED_RANKING_POLICIES
+    ):
         raise ValueError(
             "Unsupported screening policy; start a new recommendation round."
         )
@@ -125,6 +151,7 @@ def screen(
             engagement_score=rates[identifier],
             originality_evidence=provenance(item, profile),
         )
+    adaptive = ranking_policy_version >= ADAPTIVE_RANKING_POLICY
     eligible, rejected = [], {}
     for identifier, item in all_items.items():
         reason = rejection_reason(item, states, profile, creator_rules)
@@ -139,12 +166,19 @@ def screen(
             )
         else:
             item["screening_score"] = base_score
+        if adaptive:
+            item["inspection_priority"] = round(
+                item["screening_score"]
+                - short_video_penalty(item["duration_seconds"], ranking_policy_version),
+                6,
+            )
         eligible.append(item)
-    ordered = sorted(
-        eligible, key=lambda item: (-item["screening_score"], item["canonical_id"])
-    )
+    priority = "inspection_priority" if adaptive else "screening_score"
+    ordered = sorted(eligible, key=lambda item: (-item[priority], item["canonical_id"]))
     from broader_vids.recommendations.diversity import balanced_inspection
 
+    if adaptive:
+        return balanced_inspection(ordered, len(ordered), adaptive=True), rejected
     selected = balanced_inspection(ordered, limit + reserve)
     chosen = {item["canonical_id"] for item in selected}
     for item in eligible:
@@ -186,7 +220,7 @@ def rank_slate(
     previous_destinations=(),
     relevance_rejections=None,
 ):
-    if policy_version != 5:
+    if policy_version != CURRENT_SCREENING_POLICY:
         raise ValueError(
             "Unsupported scoring policy; start a new recommendation round."
         )
@@ -194,9 +228,7 @@ def rank_slate(
         raise ValueError(
             "Unsupported ranking policy; start a new recommendation round."
         )
-    duration_penalty_cap = (
-        20 if ranking_policy_version >= 3 else 10 if ranking_policy_version == 2 else 0
-    )
+    adaptive = ranking_policy_version >= ADAPTIVE_RANKING_POLICY
     check_relevance = ranking_policy_version >= RELEVANCE_RANKING_POLICY
     early = ranking_policy_version >= SCREENING_RELEVANCE_POLICY
     now, recent = now or datetime.now(timezone.utc), recent or Counter()
@@ -282,130 +314,117 @@ def rank_slate(
     }
     from broader_vids.recommendations.diversity import signature, same_topic
 
-    signatures = (
-        {
-            key: signature(
-                item,
-                observations[key],
-                origins=search_origins.get(key),
-                destinations=destinations.get(key, ()),
-            )
-            for item in pool
-            for key in (item["canonical_id"],)
-        }
-        if policy_version == CURRENT_SCREENING_POLICY
-        else {}
-    )
+    signatures = {
+        item["canonical_id"]: signature(
+            item,
+            observations[item["canonical_id"]],
+            origins=search_origins.get(item["canonical_id"]),
+            destinations=destinations.get(item["canonical_id"], ()),
+            executed=adaptive,
+        )
+        for item in pool
+    }
     overlaps = dict.fromkeys(signatures, 0)
     destination_repeats = {
         key: bool(codes & previous_destinations) for key, codes in destinations.items()
     }
     slate, creators = [], Counter()
-    learned_channels, learned_scores = {}, {}
-    while pool and len(slate) < 10:
-        eligible = pool
-        repeats = 0
-        if policy_version == CURRENT_SCREENING_POLICY:
-            priority = min(
-                (destination_repeats.get(key, False), count)
-                for key, count in overlaps.items()
-            )
-            repeats = priority[1]
-            eligible = [
-                item
-                for item in eligible
-                if (
-                    destination_repeats.get(item["canonical_id"], False),
-                    overlaps[item["canonical_id"]],
-                )
-                == priority
-            ]
-        scored = []
-        for item in eligible:
-            key = item["canonical_id"]
-            creator = item.get("creator_id") or key
-            subject = subjects[key] if check_relevance else domains(item)
-            familiar = (
-                bool(subject & requested) if check_relevance else related(item, profile)
-            )
-            parts = {
-                "quality": observations[item["canonical_id"]]["quality"],
+    learned_channels, scores = {}, {}
+    fixed = {}
+    for item in pool:
+        key = item["canonical_id"]
+        subject = subjects[key] if check_relevance else domains(item)
+        familiar = (
+            bool(subject & requested) if check_relevance else related(item, profile)
+        )
+        geometry = dimensions.get(key)
+        fixed[key] = (
+            familiar,
+            {
+                "quality": observations[key]["quality"],
                 "interest": 100 if familiar else 25 if subject else 50,
                 "engagement": item["engagement_score"]["score"],
                 "recency": recency(item, now),
-                "diversity": 100 / (1 + creators[creator] + 0.1 * recent[creator]),
-            }
-            total = round(sum(parts[k] * weights[k] for k in parts), 4)
-            details = None
-            if learning is not None:
-                from broader_vids.learning.features import capture
-                from broader_vids.learning.service import final_score, score_components
+            },
+            short_video_penalty(
+                observations[key]["duration_seconds"], ranking_policy_version
+            ),
+            5 if geometry and geometry["height"] > geometry["width"] else 0,
+        )
 
-                if key not in learned_channels:
-                    features = capture(item, observations[key])
-                    learned_channels[key] = (
-                        features,
-                        score_components(
-                            features,
-                            learning["profile"],
-                            learning["models"],
-                            {},
-                            structured=learning.get("structured"),
-                        ),
-                    )
-                cache_key = (key, parts["diversity"])
-                if cache_key not in learned_scores:
-                    features, channels = learned_channels[key]
-                    learned_scores[cache_key] = final_score(
-                        features, learning, parts, weights, channel_cache=channels
-                    )
-                total, parts, details = learned_scores[cache_key]
-                total = round(total, 4)
-            score_before_duration_penalty = total
-            geometry = dimensions.get(item["canonical_id"])
-            portrait_penalty = (
-                5 if geometry and geometry["height"] > geometry["width"] else 0
+    def score(item, key):
+        creator = item.get("creator_id") or key
+        count = creators[creator]
+        if key in scores and scores[key][0] == count:
+            return scores[key][1]
+        _, components, duration, portrait = fixed[key]
+        parts = {**components, "diversity": 100 / (1 + count + 0.1 * recent[creator])}
+        details = None
+        if learning is not None:
+            from broader_vids.learning.features import capture
+            from broader_vids.learning.service import final_score, score_components
+
+            if key not in learned_channels:
+                features = capture(item, observations[key])
+                channels = score_components(
+                    features,
+                    learning["profile"],
+                    learning["models"],
+                    {},
+                    structured=learning.get("structured"),
+                )
+                learned_channels[key] = features, channels
+            features, channels = learned_channels[key]
+            base, parts, details = final_score(
+                features, learning, parts, weights, channel_cache=channels
             )
-            duration_penalty = 0
-            if duration_penalty_cap:
-                duration = observations[item["canonical_id"]]["duration_seconds"]
-                duration_penalty = round(
-                    duration_penalty_cap * max(0, min(1, (300 - duration) / 240)), 4
-                )
-                total = round(
-                    max(
-                        0,
-                        total
-                        - duration_penalty
-                        - portrait_penalty
-                        - course_penalties.get(item["canonical_id"], 0),
-                    ),
-                    4,
-                )
-            scored.append(
-                (
-                    total,
-                    item["canonical_id"],
-                    item,
-                    parts,
-                    details,
-                    score_before_duration_penalty,
-                    duration_penalty,
-                    portrait_penalty,
-                    familiar,
-                )
+        else:
+            base = sum(parts[k] * weights[k] for k in parts)
+        base = round(base, 4)
+        total = (
+            round(max(0, base - duration - portrait - course_penalties.get(key, 0)), 4)
+            if ranking_policy_version >= 2
+            else base
+        )
+        scores[key] = count, (total, base, parts, details)
+        return scores[key][1]
+
+    def selection_cost(repeats):
+        return min(16, 8 * repeats) if adaptive else 0
+
+    def priority(item):
+        key = item["canonical_id"]
+        total = score(item, key)[0]
+        repeats = overlaps[key]
+        cost = selection_cost(repeats)
+        return (round(total - cost, 4), total, -repeats, key)
+
+    while pool and len(slate) < 10:
+        eligible = [
+            item for item in pool if not destination_repeats.get(item["canonical_id"])
+        ] or pool
+        if not adaptive:
+            fewest = min(overlaps[item["canonical_id"]] for item in eligible)
+            eligible = [
+                item for item in eligible if overlaps[item["canonical_id"]] == fewest
+            ]
+        chosen = max(eligible, key=priority)
+        chosen_key = chosen["canonical_id"]
+        repeats = overlaps[chosen_key]
+        total, score_before_duration_penalty, parts, details = scores[chosen_key][1]
+        familiar, _, duration_penalty, portrait_penalty = fixed[chosen_key]
+        selection = {
+            "version": 2 if adaptive else 1,
+            "overlap_count": repeats,
+            "relaxed": repeats > 0,
+        }
+        if check_relevance:
+            selection["recent_destination"] = destination_repeats[chosen_key]
+        if adaptive:
+            selection["selection_cost"] = selection_cost(repeats)
+            selection["selection_priority"] = round(
+                total - selection["selection_cost"], 4
             )
-        (
-            total,
-            _,
-            chosen,
-            parts,
-            details,
-            score_before_duration_penalty,
-            duration_penalty,
-            portrait_penalty,
-            familiar,
-        ) = max(scored, key=lambda entry: (entry[0], entry[1]))
         slate.append(
             {
                 **chosen,
@@ -446,29 +465,10 @@ def rank_slate(
                             "final_score": total,
                         }
                     }
-                    if duration_penalty_cap
+                    if ranking_policy_version >= 2
                     else {}
                 ),
-                **(
-                    {
-                        "selection_diversity": {
-                            "version": 1,
-                            "overlap_count": repeats,
-                            "relaxed": repeats > 0,
-                            **(
-                                {
-                                    "recent_destination": destination_repeats[
-                                        chosen["canonical_id"]
-                                    ],
-                                }
-                                if check_relevance
-                                else {}
-                            ),
-                        }
-                    }
-                    if policy_version == CURRENT_SCREENING_POLICY
-                    else {}
-                ),
+                "selection_diversity": selection,
                 **(
                     {"learning": details, "base_score": details["base_score"]}
                     if details
@@ -476,12 +476,10 @@ def rank_slate(
                 ),
             }
         )
-        chosen_key = chosen["canonical_id"]
         creators[chosen.get("creator_id") or chosen_key] += 1
         pool.remove(chosen)
-        if overlaps:
-            del overlaps[chosen_key]
-            if len(slate) < 10:
-                for key in overlaps:
-                    overlaps[key] += same_topic(signatures[key], signatures[chosen_key])
+        del overlaps[chosen_key]
+        if len(slate) < 10:
+            for key in overlaps:
+                overlaps[key] += same_topic(signatures[key], signatures[chosen_key])
     return slate
