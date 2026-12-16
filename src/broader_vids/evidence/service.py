@@ -23,6 +23,7 @@ from broader_vids.evidence.media import (
     parse_captions,
     probe_media,
 )
+from broader_vids.evidence.inputs import INPUT_VERSION
 from broader_vids.evidence.scoring import RUBRIC_VERSION
 from broader_vids.storage import utc_now
 from broader_vids.processes import run_bounded
@@ -83,7 +84,10 @@ def create_evidence(
     reasoning_effort=None,
     assessment_model=None,
     host="codex",
+    input_version=INPUT_VERSION,
 ):
+    if input_version not in (1, INPUT_VERSION):
+        raise ValueError("Unsupported assessment input version.")
     identity = identify(url)
     assessment_model, reasoning_effort = resolve_worker_settings(
         assessment_model, reasoning_effort, **host_options(host)
@@ -102,6 +106,7 @@ def create_evidence(
         "kind": "evidence",
         **host_snapshot(host),
         "schema": EVIDENCE_VERSION,
+        "input_version": input_version,
         "identity": identity,
         "max_seconds": max_seconds,
         "max_bytes": max_mib * 1024 * 1024,
@@ -138,6 +143,7 @@ def create_evidence(
                 "identity": identity,
                 "files": fingerprints,
                 "version": EVIDENCE_VERSION,
+                **({"input_version": input_version} if input_version != 1 else {}),
                 "assessment_model": assessment_model,
                 **host_snapshot(host),
                 "captionless_policy": settings["captionless_policy"],

@@ -664,9 +664,12 @@ Broad-interest alignment appears as its own model-usage stage.
 The stage reports alignment calls separately from quality assessment.
 It also includes recorded-course classification when a long Bilibili multipart archive needs that check.
 Reported tokens equal input plus output. Input totals include cached input.
-Local search, screening, evidence preparation, and scoring do not use model tokens.
+Search relevance uses text and contributes to Search and screening.
+Local metadata collection, evidence preparation, and scoring do not use model tokens.
 Quality assessment combines caption and frame input in the same model call.
-Caption rows retain their IDs, timestamps, and text in compact arrays.
+In the evidence report, `resources.attempts` lists the input version, cue and block counts, and serialized caption sizes.
+It also lists instruction length, submitted frame dimensions, and hashes for the prompt and images.
+Use the token report to measure actual usage. Character and pixel counts cannot predict subscription usage.
 Assessment workers use task-specific instructions through the supported Codex `model_instructions_file` setting.
 This setting applies only to child workers. It does not change the user's Codex configuration.
 The saved model, reasoning effort, quality criteria, and evidence checks remain unchanged.
@@ -875,7 +878,7 @@ The GitHub Actions test step uses three workers. Browser-test files remain seria
 Recommendation and calibration fixtures create seed records in one transaction.
 Production requests and checkpoint tests retain their normal durability checks.
 
-Development branch pushes run lint, formatting, Node tests, and browser asset checks on Ubuntu.
+Development branch pushes run lint, formatting, caption tests, Node tests, and browser asset checks on Ubuntu.
 These checks do not install evidence dependencies or a browser.
 Pull requests targeting `main` run the full Windows and Ubuntu checks.
 Every push to `main`, including a merge, runs the full checks before release.

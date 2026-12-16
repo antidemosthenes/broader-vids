@@ -289,7 +289,7 @@ class PublicHttp:
     def decode_json(body):
         try:
             result = json.loads(body)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             raise AccessPaused(
                 "Expected JSON metadata; received an unrecognized response."
             ) from None
@@ -297,4 +297,22 @@ class PublicHttp:
             raise AccessPaused(
                 "Expected a JSON object; received an unrecognized response."
             )
+        # Python 3.14 can decode deeper JSON than downstream encoders can serialize.
+        array, obj = ("[", "{") if isinstance(body, str) else (b"[", b"{")
+        if len(body) >= 1024 and body.count(array) + body.count(obj) >= 512:
+            stack = [iter(result.values())]
+            while stack:
+                try:
+                    value = next(stack[-1])
+                except StopIteration:
+                    stack.pop()
+                    continue
+                if isinstance(value, (dict, list)):
+                    if len(stack) >= 512:
+                        raise AccessPaused(
+                            "Platform metadata exceeds the nesting limit."
+                        )
+                    stack.append(
+                        iter(value.values() if isinstance(value, dict) else value)
+                    )
         return result

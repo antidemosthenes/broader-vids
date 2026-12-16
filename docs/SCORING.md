@@ -58,6 +58,9 @@ No minimum final score applies.
 Audio quality is not a criterion.
 Captions and frames support the four existing content criteria.
 Only rubric-5 evidence is eligible for reuse or new recommendation work.
+Input version 2 changes the evidence format and instructions. It keeps the same grades and formulas.
+A block citation refers to the group as a whole. The engine stores the original cue IDs for that group.
+The engine uses verified playback dimensions for portrait deductions, independent of the submitted frame size.
 Unsupported evidence remains unchanged. It requires a new evidence run.
 By default, the exact Bilibili tag `视频翻译` excludes a video from final selection.
 Watched and dismissed videos cannot enter a new final list.

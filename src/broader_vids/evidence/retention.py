@@ -89,7 +89,7 @@ def _discard_failed_media(store, run, *, dry_run=False):
 def _validated_augmented(store, run):
     from broader_vids.evidence.assessment import validate_card
     from broader_vids.evidence.service import verify_bundle
-    from broader_vids.recommendations.originality import context_identity
+    from broader_vids.evidence.inputs import evidence_identity, evidence_ids
 
     state = run["state"]
     assessment = state.get("assessments", {}).get("augmented")
@@ -97,23 +97,15 @@ def _validated_augmented(store, run):
         return False
     verify_bundle(store, run)
     frames = state["frames"]
-    identity = {
-        "media_sha256": state["media"]["sha256"],
-        "caption_sha256": state["caption_excerpt"]["sha256"],
-        "frame_sha256": [f["sha256"] for f in frames],
-        **context_identity(run["settings"].get("originality_context")),
-    }
+    identity = evidence_identity(run, frames)
     if assessment["evidence_identity"] != identity:
         raise ValueError("Cleanup requires a scorecard bound to the retained evidence.")
     cues = json.loads(
         Path(state["caption_excerpt"]["path"]).read_text(encoding="utf-8")
     )
-    signals = (run["settings"].get("originality_context") or {}).get("signals", [])
     validate_card(
         readable_card_topics(assessment["card"]),
-        {cue["id"] for cue in cues}
-        | {frame["id"] for frame in frames}
-        | {signal["id"] for signal in signals},
+        evidence_ids(run, cues, frames),
         "augmented",
         assessment["rubric_version"],
     )
@@ -152,7 +144,12 @@ def compact_evidence(store, identifier, *, dry_run=False, lease_owner=None):
                 *state.get("caption_alternatives", []),
             ]
         }
-        candidates = [media, *root.glob("media.*"), *root.glob("*.tmp")]
+        candidates = [
+            media,
+            *root.glob("media.*"),
+            *root.glob("*.tmp"),
+            *root.glob(".submission-[0-7].png"),
+        ]
         files = []
         for path in dict.fromkeys(candidates):
             path = owned_file(store, identifier, path)

@@ -336,16 +336,19 @@ class RetentionTests(unittest.TestCase):
         before = self.store.get(self.identifier)
         stray = self.media.parent / "media.f123.webm.part"
         stray.write_bytes(b"obsolete intermediate")
+        scratch = self.media.parent / ".submission-1.png"
+        scratch.write_bytes(b"interrupted assessment")
         preview = cleanup_storage(self.store)
-        self.assertEqual(preview["files"], 2)
+        self.assertEqual(preview["files"], 3)
         self.assertEqual(self.store.get(self.identifier), before)
         with self.store.lease(self.identifier):
             result = cleanup_storage(self.store, apply=True)
         self.assertEqual(len(result["issues"]), 1)
         self.assertTrue(self.media.exists())
         applied = cleanup_storage(self.store, apply=True)
-        self.assertEqual(applied["files"], 2)
+        self.assertEqual(applied["files"], 3)
         self.assertFalse(stray.exists())
+        self.assertFalse(scratch.exists())
 
     def test_interrupted_deletion_recovers_without_losing_the_cached_score(self):
         original_unlink = Path.unlink
