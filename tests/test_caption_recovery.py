@@ -165,6 +165,10 @@ class CaptionRecoveryTests(unittest.TestCase):
             for values in payload["caption_excerpts"]
         ]
         self.assertEqual(restored, cues)
+        run["settings"]["input_version"] = 2
+        compact = assessment_prompt(run, "augmented", cues, [])
+        marker = "The following JSON and attached images"
+        self.assertLess(compact.index(marker), prompt.index(marker) * 0.65)
         self.assertNotIn("path", payload["caption_coverage"])
         self.assertFalse(payload["caption_coverage"]["temporal_gaps"])
         self.assertLess(
@@ -177,6 +181,33 @@ class CaptionRecoveryTests(unittest.TestCase):
             ),
             len(json.dumps(cues, ensure_ascii=False)) * 0.75,
         )
+
+    def test_blocks_preserve_cue_order_and_break_at_gaps_and_limits(self):
+        from broader_vids.evidence.inputs import caption_blocks, caption_size
+
+        cues = [
+            dict(id=f"C{i:05d}", start=i, end=i + 1, text="面积 x²")
+            for i in range(1, 51)
+            if i != 26
+        ]
+        cues.extend(
+            [
+                dict(id="C00051", start=61, end=62, text="x" * 401),
+                dict(id="C00052", start=62, end=63, text="last"),
+            ]
+        )
+        blocks, refs = caption_blocks(cues)
+        self.assertEqual([len(x) for x in refs.values()], [20, 5, 20, 4, 1, 1])
+        self.assertEqual(
+            [key for group in refs.values() for key in group], [x["id"] for x in cues]
+        )
+        self.assertEqual(
+            " ".join(c["text"] for c in cues), " ".join(c["text"] for c in blocks)
+        )
+        self.assertLess(caption_size(blocks), 0.7 * caption_size(cues))
+        self.assertEqual(caption_blocks([]), ([], {}))
+        cues[2].update(start=8, end=9)
+        self.assertEqual(len(caption_blocks(cues[:3])[0]), 2)
 
 
 class SchedulingRecoveryTests(unittest.TestCase):

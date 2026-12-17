@@ -35,7 +35,7 @@ from broader_vids.storage import Store
 from broader_vids.identity import identify
 
 
-def card(mode="baseline"):
+def card(mode="baseline", caption="C00001"):
     criteria = {}
     for name in CRITERIA:
         known = name in {"substance", "directness"} or (
@@ -48,7 +48,7 @@ def card(mode="baseline"):
             "observations": [
                 {
                     "claim": "Supported observation",
-                    "evidence_ids": ["F01" if name == "visuals" else "C00001"],
+                    "evidence_ids": ["F01" if name == "visuals" else caption],
                 }
             ]
             if known
@@ -311,6 +311,52 @@ class CaptionTests(unittest.TestCase):
             self.assertTrue((access / "confirm.request").is_file())
 
 
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow required")
+class FrameInputTests(unittest.TestCase):
+    def test_adaptive_images_preserve_detail_and_protected_samples(self):
+        from PIL import Image, ImageDraw
+        from broader_vids.evidence.inputs import prepare_images
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            frames = []
+            for index, label in enumerate(
+                [
+                    "",
+                    "x^2 + y^2 = r^2",
+                    "for i in range(n):",
+                    "Subtitle text",
+                    "HUD 100 / 100",
+                    "",
+                ]
+            ):
+                path = root / f"{index}.jpg"
+                with Image.new("RGB", (768, 432), "white") as image:
+                    draw = ImageDraw.Draw(image)
+                    draw.text((40, 360), label, fill="black")
+                    if index == 5:
+                        draw.line((40, 50, 600, 300), fill="black", width=1)
+                    image.save(path, quality=95)
+                frames.append(dict(id=f"F{index}", path=str(path), sha256="source"))
+            path = root / "diagram.png"
+            with Image.new("RGB", (768, 432), (0, 130, 0)) as image:
+                ImageDraw.Draw(image).line((40, 50, 600, 300), fill=(255, 0, 0))
+                image.save(path)
+            frames.append(dict(id="F06", path=str(path), sha256="source"))
+            scratch = root / ".submission-0.png"
+            scratch.write_bytes(b"interrupted")
+            with prepare_images(frames, root, True) as (paths, records):
+                self.assertEqual(records[0]["dimensions"], (512, 288))
+                self.assertEqual(paths[0], scratch)
+                self.assertTrue(paths[0].is_file())
+                self.assertEqual(paths[1:], [Path(x["path"]) for x in frames[1:]])
+            self.assertFalse(scratch.exists())
+            for adaptive, reason in [(False, None), (True, "targeted")]:
+                original = {**frames[0], "reason": reason}
+                with prepare_images([original], root, adaptive) as (paths, _):
+                    self.assertEqual(paths, [Path(original["path"])])
+
+
 @unittest.skipUnless(
     importlib.util.find_spec("PIL") and importlib.util.find_spec("imageio_ffmpeg"),
     "Optional evidence dependencies are required",
@@ -342,7 +388,7 @@ class EvidencePipelineTests(unittest.TestCase):
                     self.store,
                     identifier,
                     "baseline",
-                    model_runner=lambda *args: (card(), usage),
+                    model_runner=lambda *args: (card(caption="B1"), usage),
                 )
                 self.assertEqual(
                     result["state"]["assessments"]["baseline"]["usage"][
@@ -357,7 +403,7 @@ class EvidencePipelineTests(unittest.TestCase):
 
         def model(prompt, *args):
             prompts.append(prompt)
-            response = card("augmented")
+            response = card("augmented", "B1")
             if len(prompts) == 1:
                 response["criteria"]["substance"]["observations"][0]["evidence_ids"] = [
                     "F99"
@@ -402,7 +448,7 @@ class EvidencePipelineTests(unittest.TestCase):
         from broader_vids.recommendations.quality import cached_quality
 
         identifier = self.prepare()
-        card_response = card("augmented")
+        card_response = card("augmented", "B1")
         card_response["topics"] = {
             "specific": [
                 "functional analysis",
@@ -410,14 +456,14 @@ class EvidencePipelineTests(unittest.TestCase):
             ],
             "broad": ["mathematics"],
             "confidence": "medium",
-            "evidence_ids": ["C00001"],
+            "evidence_ids": ["B1"],
             "rationale": "The caption supports these labels.",
         }
         calls = []
 
         def model(*args):
             calls.append(args)
-            return card_response, None
+            return copy.deepcopy(card_response), None
 
         assessed = assess_evidence(
             self.store,
@@ -428,9 +474,10 @@ class EvidencePipelineTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         saved_card = assessed["state"]["assessments"]["augmented"]["card"]
         self.assertEqual(saved_card["topics"]["specific"], ["functional analysis"])
+        self.assertEqual(saved_card["topics"]["evidence_ids"], ["C00001", "C00002"])
         self.assertEqual(
-            {key: value for key, value in saved_card.items() if key != "topics"},
-            {key: value for key, value in card_response.items() if key != "topics"},
+            saved_card["criteria"]["substance"]["observations"][0]["evidence_ids"],
+            ["C00001", "C00002"],
         )
         self.assertTrue(assessed["state"]["attempts"][-1]["topic_labels_filtered"])
         run = self.store.get(identifier)
@@ -508,7 +555,7 @@ class EvidencePipelineTests(unittest.TestCase):
 
         def model(prompt, *args):
             prompts.append(prompt)
-            response = card("augmented")
+            response = card("augmented", "B1")
             for criterion in response["criteria"].values():
                 for observation in criterion["observations"]:
                     observation["evidence_ids"] = ["F01"]
@@ -695,7 +742,7 @@ class EvidencePipelineTests(unittest.TestCase):
 
         def model(prompt, *args):
             prompts.append(prompt)
-            response = card("augmented")
+            response = card("augmented", "B1")
             response["criteria"]["originality"].update(
                 status="assessed",
                 grade=2,
@@ -833,11 +880,47 @@ class EvidencePipelineTests(unittest.TestCase):
         def model(prompt, schema, output, images, timeout):
             mode = "augmented" if images else "baseline"
             calls.append(mode)
-            return card(mode), {"input_tokens": 100, "output_tokens": 50}
+            return card(mode, "B1"), {"input_tokens": 100, "output_tokens": 50}
 
+        from broader_vids.evidence.inputs import _frame
+
+        cancelled = threading.Event()
+
+        def stop_during_resize(*args):
+            cancelled.set()
+            return _frame(*args)
+
+        with patch(
+            "broader_vids.evidence.inputs._frame", side_effect=stop_during_resize
+        ):
+            stopped = assess_evidence(
+                self.store, identifier, "augmented", model, cancel_event=cancelled
+            )
+        state = stopped["state"]
+        self.assertEqual(state["failure"]["category"], "cancelled")
+        self.assertEqual((state["model_calls"], state["submitted_images"]), (0, 0))
+        self.assertFalse(state["attempts"])
+        self.assertFalse(calls)
+        root = self.store.root / "evidence" / identifier
+        self.assertFalse(list(root.glob(".submission-*")))
         completed = assess_evidence(self.store, identifier, model_runner=model)
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(calls, ["baseline", "augmented"])
+        attempt = completed["state"]["attempts"][-1]
+        self.assertEqual(
+            (
+                attempt["input_version"],
+                attempt["original_cues"],
+                attempt["submitted_blocks"],
+            ),
+            (2, 2, 1),
+        )
+        self.assertFalse(list(root.glob(".submission-*")))
+        raw = json.loads((root / "augmented-response-2.json").read_text())
+        saved = completed["state"]["assessments"]["augmented"]["card"]
+        for item, refs in ((raw, ["B1"]), (saved, ["C00001", "C00002"])):
+            observation = item["criteria"]["substance"]["observations"][0]
+            self.assertEqual(observation["evidence_ids"], refs)
         self.assertLessEqual(completed["state"]["submitted_images"], 4)
         assess_evidence(self.store, identifier, model_runner=model)
         self.assertEqual(len(calls), 2)
@@ -852,6 +935,16 @@ class EvidencePipelineTests(unittest.TestCase):
             ),
             identifier,
         )
+        legacy = create_evidence(
+            self.store,
+            "https://www.youtube.com/watch?v=imYQJOgUx7Y",
+            self.media,
+            self.captions,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+            input_version=1,
+        )
+        self.assertNotEqual(identifier, legacy)
         frame = Path(completed["state"]["frames"][0]["path"])
         frame.write_bytes(b"altered")
         with self.assertRaises(ValueError):

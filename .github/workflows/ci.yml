@@ -26,6 +26,8 @@ jobs:
         with:
           node-version: "24"
       - run: uv sync --locked
+      - name: Check caption processing without optional media dependencies
+        run: uv run --no-sync python -m unittest discover -s tests -p test_caption_recovery.py -k CaptionRecoveryTests
       - run: npm ci --ignore-scripts
       - run: uv run --no-sync ruff check src tests scripts
       - run: uv run --no-sync ruff format --check src tests scripts

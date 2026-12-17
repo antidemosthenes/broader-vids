@@ -507,6 +507,7 @@ def assess_parallel(
                             originality_context=context,
                             reasoning_effort=settings.get("reasoning_effort"),
                             assessment_model=settings.get("assessment_model"),
+                            input_version=settings.get("input_version", 1),
                             **host_options(settings.get("worker_host", "codex")),
                         )
                         jobs[key] = identifier

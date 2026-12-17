@@ -6,7 +6,7 @@ from broader_vids.evidence.assessment import validate_card
 from broader_vids.evidence.service import verify_bundle
 from broader_vids.policy import Policy
 from broader_vids.evidence.scoring import RUBRIC_VERSION, adjusted_quality
-from broader_vids.recommendations.originality import context_identity
+from broader_vids.evidence.inputs import evidence_identity, evidence_ids
 
 
 def compatible_quality(settings, source):
@@ -91,12 +91,7 @@ def cached_quality(store, evidence_run):
             continue
         verify_bundle(store, run)
         frames = state["frames"] if mode == "augmented" else []
-        identity = {
-            "media_sha256": state["media"]["sha256"],
-            "caption_sha256": state["caption_excerpt"]["sha256"],
-            "frame_sha256": [f["sha256"] for f in frames],
-            **context_identity(run["settings"].get("originality_context")),
-        }
+        identity = evidence_identity(run, frames)
         if (
             observation["evidence_identity"] != identity
             or observation.get("rubric_version") != RUBRIC_VERSION
@@ -107,14 +102,7 @@ def cached_quality(store, evidence_run):
         )
         card = validate_card(
             readable_card_topics(observation["card"]),
-            {c["id"] for c in cues}
-            | {f["id"] for f in frames}
-            | {
-                s["id"]
-                for s in (run["settings"].get("originality_context") or {}).get(
-                    "signals", []
-                )
-            },
+            evidence_ids(run, cues, frames),
             mode,
             observation["rubric_version"],
         )

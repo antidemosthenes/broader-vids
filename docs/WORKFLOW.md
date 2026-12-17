@@ -335,6 +335,11 @@ The initial assessment uses up to four distinct frames when captions are availab
 Without captions, new evidence jobs sample up to eight distinct frames across the video.
 Frame deduplication can reduce the actual count.
 A continuation keeps its saved sampling policy.
+New assessments group consecutive caption cues into blocks of up to 20 seconds and 400 characters.
+A gap above two seconds or an omitted cue starts another block. A single long cue stays intact.
+For captioned videos, the engine tests smaller frames with a long edge of 512 or 640 pixels.
+It checks local detail loss against the original frame before using a smaller copy.
+It keeps the original size for detailed frames, targeted frames, and videos without captions.
 The model assesses substance, directness, original contribution, and useful visuals using captions together with frames.
 The model judges content against the video's purpose.
 For travel films, concrete visual coverage can support substance without an instructional explanation.

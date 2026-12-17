@@ -49,6 +49,7 @@ from broader_vids.recommendations.budgets import (
     collection_budget_message,
     model_call_count,
 )
+from broader_vids.evidence.inputs import INPUT_VERSION
 from broader_vids.recommendations.ranking import (
     CURRENT_RANKING_POLICY,
     SUPPORTED_RANKING_POLICIES,
@@ -160,6 +161,7 @@ def create_recommendation(
         "schema": 1,
         "screening_policy_version": 5,
         "ranking_policy_version": CURRENT_RANKING_POLICY,
+        "input_version": INPUT_VERSION,
         "interest_alignment_version": ALIGNMENT_VERSION,
         "previous_travel": previous_travel(store, platform),
         "rotation_version": 2,
@@ -843,6 +845,7 @@ def execute_recommendation(
                             originality_context=context,
                             reasoning_effort=settings.get("reasoning_effort"),
                             assessment_model=settings.get("assessment_model"),
+                            input_version=settings.get("input_version", 1),
                             **host_options(settings.get("worker_host", "codex")),
                         )
                         if not begin_candidate_attempt(state, key):

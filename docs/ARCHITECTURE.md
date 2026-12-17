@@ -213,7 +213,7 @@ Preference import and export do not transfer usage history.
 | Exploration | `domains.py`, `coverage.py`, `allocation.py`, `rotation.py`, `proposals.py`, `planning.py` | Allocate per-platform topics by broad-root use, select branches, and plan queries |
 | Evidence | `service.py`, `media.py`, `downloader.py`, `captions.py`, `browser.py` | Resolve playable videos and collect bounded evidence |
 | Evidence workers | `preparation_worker.py`, `asr_worker.py` | Separate media preparation and optional transcription processes |
-| Assessment | `assessment.py`, `worker_instructions.txt`, `reports.py`, `retention.py` | Check model output, report evidence limits, and remove completed media |
+| Assessment | `assessment.py`, `inputs.py`, `worker_instructions.txt`, `reports.py`, `retention.py` | Check model output, report evidence limits, and remove completed media |
 | Recommendations | `service.py`, `batch.py`, `parallel.py`, `timing.py` | Coordinate platform jobs, worker limits, and recovery |
 | Ranking | `engagement.py`, `metadata.py`, `originality.py`, `quality.py`, `ranking.py`, `diversity.py`, `personalization.py` | Screen candidates and select the final list |
 | Interest alignment | `learning/alignment.py`, `learning/features.py`, `learning/scoped.py` | Map assessed labels to saved interests and build learning features |
@@ -421,6 +421,14 @@ If the user enables delivery, publication queues message parts for each nonempty
 After publication commits, the delivery step sends plain text over HTTPS to the saved public ntfy.sh topic. The step runs independently of host Stop hooks. Each part contains at most 4096 UTF-8 bytes. Parts preserve recommendation order and include each video's rank, title, and canonical link.
 
 The dashboard displays delivery status and can retry failed or unconfirmed parts. Each retry skips parts that the server already accepted. Disabling delivery or changing the topic cancels remaining unsent parts. Delivery failures leave the published list and its chat output available.
+
+## Assessment inputs
+
+New rounds save assessment input version 2. Older rounds without this setting use version 1.
+The evidence job key includes the input version for new jobs.
+The engine can reuse a valid rubric-5 scorecard or inherit verified source evidence across input versions.
+The worker receives only the submitted representation. The engine records its hashes separately from the original evidence identity.
+The engine keeps the source frames and caption excerpts. It removes temporary frame copies when the worker exits.
 
 ## Evidence lifetime
 
