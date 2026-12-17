@@ -98,6 +98,77 @@ class InterestAlignmentTests(unittest.TestCase):
         ]
         return {"videos": output, **({"destinations": travel} if travel else {})}
 
+    def test_topic_reference_limits(self):
+        from broader_vids.learning.topic_references import index_topics, references
+
+        compiled = index_topics(
+            {
+                "corrections": {
+                    i: ["游戏设计", f"游戏宣传 {i}", "x" * 180] for i in range(100)
+                }
+            }
+        )
+        item = {"topics": {"specific": ["游戏设计"]}, "title": "", "summary": ""}
+        refs = references(compiled, {str(i): item for i in range(35)})
+        self.assertEqual(len(refs["choices"]["0"]), 5)
+        self.assertEqual(len(refs["sample_ids"]["0"]), 3)
+        self.assertLessEqual(len(refs["examples"]), 12)
+        self.assertLessEqual(
+            len(json.dumps(refs, ensure_ascii=False, separators=(",", ":"))), 5960
+        )
+
+    def test_topic_mapping_uses_one_text_batch_and_keeps_raw_labels(self):
+        from broader_vids.learning.topic_references import mappings
+
+        run = self.create_run([(1, "Game design", "gaming", [])])
+        run["state"]["learning_snapshot"] = {"id": "fixture"}
+        key = run["state"]["shortlist"][0]["canonical_id"]
+        model = {
+            "structured": {
+                "corrections": {
+                    "private-id": [
+                        "game design",
+                        "game promotion",
+                        "Showcases a new release.",
+                    ]
+                }
+            }
+        }
+
+        def runner(prompt, schema, output, images, timeout):
+            self.assertFalse(images)
+            self.assertNotIn("private-id", prompt)
+            refs = json.loads(prompt.split("\n", 1)[1])["topic_refs"]
+            self.assertEqual(refs["labels"], ["game promotion"])
+            row = dict(
+                canonical_id=key,
+                topic="game promotion",
+                confidence="high",
+                rationale="Showcase",
+            )
+            for invalid in (
+                [row, row],
+                [dict(row, topic="unseen")],
+                [dict(row, confidence="low")],
+                [dict(row, canonical_id="unknown")],
+            ):
+                self.assertFalse(
+                    mappings({"topic_mappings": invalid}, refs, {key: None})
+                )
+            return {**self.response_for(prompt), "topic_mappings": [row]}, None
+
+        with patch(
+            "broader_vids.recommendations.learning_snapshot.round_learning",
+            return_value=model,
+        ):
+            self.prepare(run, runner)
+            self.prepare(run, runner)
+        self.assertEqual(run["state"]["alignment_model_calls"], 1)
+        item = aligned_items(run, run["state"]["shortlist"])[0]
+        features = capture(item, run["state"]["evidence"][key])
+        self.assertEqual(features["topics"], ["game promotion"])
+        self.assertEqual(features["content_topics"], ["game design"])
+
     def test_content_alignment_preserves_evidence_and_scoped_precedence(self):
         run = self.create_run(
             [

@@ -469,12 +469,13 @@ This policy does not rewrite published lists, quality evidence, or saved ratings
 
 Ranking policy 4 adds a five-point final-score deduction for verified portrait videos.
 Portrait means height greater than width. Unknown dimensions give zero portrait deduction.
-New rounds use ranking policy 10. The short-video deduction approaches 30 points at one minute and ends at 12 minutes.
+New rounds use ranking policy 11. The short-video deduction approaches 30 points at one minute and ends at 12 minutes.
 The Bilibili course rule still applies.
 For multipart videos under one BV ID, it subtracts ten final-score points when content analysis identifies a recorded course.
 The archive must contain at least two parts. Their verified total duration must exceed five hours.
 Unknown course classifications receive zero deduction and appear in the round report.
 Open Score details to inspect deductions, the final score, and the separate topic selection cost.
+Each earlier overlapping video reduces selection priority by 20 points. The cost has no cap.
 
 The recommendation report includes an `inspection_summary` after relevance screening.
 Check the target and actual group counts, batches, remaining unchecked candidates, and stop reason.
@@ -504,6 +505,18 @@ Check the process command line before you stop that process.
 Stop its launcher too if the launcher remains active.
 Server shutdown preserves saved results and feedback.
 
+Specific topic and Depth share one topic. Saving either group moves both saved ratings to the topic in the form.
+Saving Depth first does not save an unsubmitted interest choice.
+Clear under Specific topic restores the original AI label and moves the depth rating with it.
+If no original label exists, clear Depth first or save a replacement topic.
+Clear under Depth restores the AI video level and keeps the specific topic rating.
+Clear under Broader subject restores the AI subject. Clear under Video quality removes only that rating.
+
+To provide an example for future classification, enter a new topic and select the correction checkbox before saving.
+The model can receive the original and revised labels and a short content summary. It receives no rating values.
+Changing or clearing a shared label withdraws that example from new rounds.
+Preference exports include learned topic parameters but omit correction examples.
+
 Use terminal feedback when you prefer commands:
 
 ```powershell
@@ -521,7 +534,8 @@ uv run --no-sync broader-vids rate VIDEO_URL quality_level medium
 | `domain_interest` | Interest in one broad subject |
 | `quality_level` | Quality of this video |
 | `depth` | Preferred treatment depth for the named topic |
-| `--target` | Topic or subject that the judgment concerns |
+| `--target` | Shared specific topic for interest and depth, or the broad subject for domain feedback |
+| `--correction` | Use the new label as an example for future classification |
 | `--level` | Observed video level, not your preferred level |
 
 Topic, subject, and quality accept `high`, `medium`, or `low`.

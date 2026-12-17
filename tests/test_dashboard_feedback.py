@@ -353,7 +353,11 @@ class DashboardFeedbackTests(unittest.TestCase):
             unrated_fill = topic_save.evaluate(
                 "(button) => getComputedStyle(button).backgroundColor"
             )
+            expect(depth.get_by_label("Topic for depth feedback")).to_have_count(0)
             topic.get_by_label("Topic", exact=True).fill("my corrected topic")
+            topic.get_by_role(
+                "checkbox", name="Use this correction", exact=False
+            ).check()
             topic.get_by_role("radio", name="Low", exact=True).check()
             depth.get_by_role("combobox", name="Video level", exact=True).select_option(
                 "advanced"
@@ -376,6 +380,7 @@ class DashboardFeedbackTests(unittest.TestCase):
             )
             expect(badge).to_have_text("0/4 rated")
             saved(depth)
+            expect(topic.get_by_role("checkbox")).to_be_checked()
             expect(badge).to_have_text("1/4 rated")
             expect(inspector.locator(".rating-progress")).to_have_count(0)
             expect(topic.get_by_role("button", name="Save", exact=True)).to_have_class(
@@ -418,7 +423,12 @@ class DashboardFeedbackTests(unittest.TestCase):
                 ).input_value(),
                 "unknown",
             )
+            expect(topic.get_by_role("checkbox")).to_be_checked()
             topic.get_by_role("button", name="Clear", exact=True).click()
+            expect(topic.get_by_label("Topic", exact=True)).to_have_value(
+                "functional analysis"
+            )
+            expect(topic.get_by_role("checkbox")).to_have_count(0)
             page.wait_for_function(
                 "() => !document.querySelector('#inspector-body .rating-form:first-of-type input[type=radio]:checked')"
             )
@@ -431,6 +441,7 @@ class DashboardFeedbackTests(unittest.TestCase):
                         "SELECT payload FROM feedback_details WHERE dimension='depth'"
                     ).fetchone()[0]
                 )
+                self.assertEqual(payload["target"], "functional analysis")
                 self.assertEqual(payload["level_source"], "user")
                 self.assertEqual(payload["level"], "unknown")
                 self.assertEqual(
@@ -861,6 +872,11 @@ class DashboardFeedbackTests(unittest.TestCase):
             }""")
             fresh = page.request.get(page.url + "api/state").json()
             pick = fresh["runs"]["youtube"]["selected"][0]
+            page.route("**/api/calibration", lambda route: route.fulfill(json=[]))
+            fresh["videos"][pick["canonical_id"]]["details"]["topic_interest"] = {
+                "target": "another topic",
+                "value": "low",
+            }
             pick.update(title="Updated title", score=67)
             pick["quality_evidence"]["summary"] = "Updated assessment"
             page.route("**/api/state", lambda route: route.fulfill(json=fresh))
@@ -883,4 +899,10 @@ class DashboardFeedbackTests(unittest.TestCase):
             }""")
             self.assertEqual(
                 topic.get_by_label("Topic", exact=True).input_value(), "Keep my draft"
+            )
+            topic.get_by_role("radio", name="High", exact=True).check()
+            topic.get_by_role("button", name="Save", exact=True).click()
+            expect(topic.locator(".field-status")).to_contain_text("another topic")
+            expect(topic.get_by_label("Topic", exact=True)).to_have_value(
+                "Keep my draft"
             )

@@ -77,6 +77,9 @@ def capture(item, observation=None):
         topics = [normalized(label) for label in semantic["specific"]]
     if semantic.get("broad"):
         roots = [normalized(label) for label in semantic["broad"]]
+    mapped = item.get("effective_topic")
+    if mapped:
+        topics = list(dict.fromkeys([normalized(mapped), *topics[1:]]))
     alignment = item.get("interest_alignment") or {}
     matches = (
         alignment.get("matches", [])
@@ -94,6 +97,7 @@ def capture(item, observation=None):
         "creator": str(item.get("creator_id") or ""),
         "domains": roots,
         "topics": topics,
+        **({"mapped_topic": mapped} if mapped else {}),
         "content_topics": [normalized(label) for label in semantic.get("specific", [])],
         "content_domains": [normalized(label) for label in semantic.get("broad", [])],
         "topic_source": "content_evidence" if semantic.get("specific") else "unlabeled",

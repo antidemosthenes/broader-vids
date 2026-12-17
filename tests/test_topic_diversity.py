@@ -12,7 +12,11 @@ from broader_vids.exploration.domains import (
 from broader_vids.policy import Policy
 from broader_vids.preferences import get_profile, set_profile
 from broader_vids.recommendations.diversity import query_keys, same_topic, signature
-from broader_vids.recommendations.ranking import rank_slate, screen
+from broader_vids.recommendations.ranking import (
+    CURRENT_RANKING_POLICY,
+    rank_slate,
+    screen,
+)
 from broader_vids.storage import Store
 from test_recommendations import candidate, quality
 
@@ -78,22 +82,37 @@ class TopicDiversityTests(unittest.TestCase):
         }
         self.assertEqual(query_keys(creator, executed=True), {"query:travel"})
 
-    def test_topic_cost_is_bounded_and_does_not_change_scores(self):
+    def test_topic_cost_is_linear_for_new_rounds_and_preserves_final_scores(self):
         records = [video(i, "same", "same") for i in range(1, 5)] + [
             video(5, "other", "other")
         ]
         for (item, observation), score in zip(records, [45, 41, 39, 38, 34]):
             observation["duration_seconds"] = 720
             item["engagement_score"]["score"] = score
-        result = rank(records, ranking_policy=10)
-        self.assertEqual([i["score"] for i in result], [45, 34, 41, 39, 38])
-        diversity = [i["selection_diversity"] for i in result]
-        self.assertEqual([d["overlap_count"] for d in diversity], [0, 0, 1, 2, 3])
-        self.assertEqual([d["selection_cost"] for d in diversity], [0, 0, 8, 16, 16])
+        for policy, costs, priorities in (
+            (10, [0, 0, 8, 16, 16], [45, 34, 33, 23, 22]),
+            (CURRENT_RANKING_POLICY, [0, 0, 20, 40, 60], [45, 34, 21, -1, -22]),
+        ):
+            with self.subTest(policy=policy):
+                result = rank(records, ranking_policy=policy)
+                self.assertEqual([i["score"] for i in result], [45, 34, 41, 39, 38])
+                diversity = [i["selection_diversity"] for i in result]
+                self.assertEqual(
+                    [d["overlap_count"] for d in diversity], [0, 0, 1, 2, 3]
+                )
+                self.assertEqual([d["selection_cost"] for d in diversity], costs)
+                self.assertEqual(
+                    [d["selection_priority"] for d in diversity], priorities
+                )
+        records[-1][0]["engagement_score"]["score"] = 25
         self.assertEqual(
-            [d["selection_priority"] for d in diversity], [45, 34, 33, 23, 22]
+            rank(records, ranking_policy=CURRENT_RANKING_POLICY)[1]["score"], 25
         )
+        self.assertEqual(rank(records, ranking_policy=10)[1]["score"], 41)
         records[-1][0]["engagement_score"]["score"] = 20
+        self.assertEqual(
+            rank(records, ranking_policy=CURRENT_RANKING_POLICY)[1]["score"], 41
+        )
         self.assertEqual(rank(records, ranking_policy=10)[1]["score"], 41)
         self.assertEqual(rank(records, ranking_policy=9)[1]["score"], 20)
 
@@ -198,8 +217,6 @@ class TopicDiversityTests(unittest.TestCase):
         self.assertEqual(query_keys({"origins": [{"query": "!!!"}]}), frozenset())
 
     def test_destination_prefers_an_intervening_list_and_relaxes_if_needed(self):
-        from broader_vids.recommendations.ranking import CURRENT_RANKING_POLICY
-
         records = [
             video(1, "Iceland campervan", "Driving Iceland"),
             video(2, "Iceland hiking", "Icelandic trail guide"),

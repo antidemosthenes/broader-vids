@@ -125,12 +125,13 @@ Each round retains its saved host. Cancellation and deadlines stop owned worker 
 New runs save that pair and pass it to planning and assessment CLI workers.
 `recommendations/collection.py` continues candidate collection until 100 pass `screening.py` duration and raw engagement floors, or a saved limit stops collection.
 Screening policy 5 combines metadata screening with learned interest and balances query coverage across thirty-five content-assessment slots.
-Ranking policy 10 uses the shared duration formula in ranking.py for inspection priority and final scoring.
+Ranking policies 10 and 11 use the shared duration formula in ranking.py for inspection priority and final scoring.
 The relevance worker checks the first 50 candidates after collection. It can check two more groups of 25.
 The checkpoint retains the ordered candidates, batch boundaries, attempt counts, and decisions by stable index.
 The first 35 candidates determine the group targets. Recovery derives the same targets from the saved order and profile.
 The inspection selector balances surviving queries and groups Home results under one key.
-Final selection applies a bounded topic cost. Preview and publication use the same recent creator counts.
+Policy 11 subtracts 20 points from selection priority for each earlier overlapping video.
+Preview and publication use the same recent creator counts.
 Each new round saves one learning-model reference for screening, preview, and final selection.
 Resumed rounds retain their saved plan, policies, and remaining allowances.
 Refill records retain query origins and anchors even when the discovery cache reaches its separate limit.
@@ -356,12 +357,14 @@ Short database transactions protect user actions and final result writes.
 Dashboard lookup checks recommendation rounds from newest to oldest and stops at the first usable list.
 Feedback resolves the displayed video evidence before it acquires its database write transaction.
 Earlier pending videos retain their saved topic and depth context.
-New rounds freeze interest-mapping policy 2 separately from alignment record format 1.
-Rounds with alignment version 1 retain their original instructions and cache identities.
-Older builds reject new alignment-version-2 rounds during recovery.
-The mapping cache identity includes policy 2 when applicable.
+New rounds use alignment policy 4 and record format 1. Saved policies 1 through 3 retain their behavior.
+The alignment cache key includes the frozen learning snapshot for policy 4.
+`learning/topic_references.py` indexes established labels and user-approved training examples for the shared worker runtime.
+The index uses normalized terms and character pairs. The model receives selected reference text without preference scores.
+The feedback transaction updates both topic targets together. Clear restores the original evidence label.
+Legacy target differences resolve during reads and fitting. Historical actions remain unchanged.
 A policy change can require text-only mapping without repeating visual assessment.
-New rounds freeze ranking policy 10 for short-video, portrait, and recorded-course deductions.
+New rounds save ranking policy 11 for topic selection and all final-score deductions.
 Recovery uses the ranking policy saved in each round.
 Adjustment records retain format 2. Policy 4 adds portrait deduction and verified dimensions.
 Policy 5 adds the course-series deduction and its verified metadata and classification.

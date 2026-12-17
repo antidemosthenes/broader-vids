@@ -5,7 +5,7 @@ Broader Vids provides an alternative recommendation algorithm for YouTube and Bi
 **Your dashboard ratings calibrate the plugin’s internal scoring models to your preferences.**
 You can exclude creators and tags from future rounds. Each complete round recommends ten videos per selected platform.
 
-The plugin runs locally through Codex CLI or Codex in the ChatGPT desktop app. Recommendations appear in chat. A local dashboard manages ratings, exclusions, and preferences. Claude Code packaging is experimental. Static package checks and launcher fixtures cover it. No Claude host acceptance test has been performed.
+The plugin runs locally through Codex CLI or Codex in the ChatGPT desktop app. Recommendations appear in chat. A local dashboard manages ratings, exclusions, and preferences. Claude Code packaging is experimental. Static package checks and launcher fixtures cover it. Claude host acceptance tests remain pending.
 
 ## Requirements
 
@@ -52,7 +52,7 @@ The desktop app accepts repository URLs in **Add marketplace**. Use the npm comm
 
 ### Experimental Claude Code path
 
-Claude Code support is experimental. Static package checks and launcher fixtures cover it. No host acceptance test has been performed. See the [Claude Code installation notes](docs/REFERENCE.md#experimental-claude-code-installation).
+Claude Code support is experimental. Static package checks and launcher fixtures cover it. Host acceptance tests remain pending. See the [Claude Code installation notes](docs/REFERENCE.md#experimental-claude-code-installation).
 
 ## Update the plugin
 
@@ -64,7 +64,8 @@ In the desktop app, switch to **Codex → Work in → This computer** if your ch
 
 Optional ntfy delivery sends published lists to your devices. Enable it during setup or under **Dashboard → Preferences → Notifications**. See [device notifications](docs/WORKFLOW.md#send-recommendations-to-your-devices).
 
-Invoke the recommendation skill to request a round. Review recommendations in chat. Open the dashboard to rate topic, subject, depth, and quality. A fully rated recommendation is marked watched. You can mark it unwatched. Ratings update local preference and quality models. Their learned weights affect later rounds. Creator and tag exclusions apply to the next new round.
+Invoke the recommendation skill to request a round. Review recommendations in chat. Open the dashboard to rate topic, subject, depth, and quality. The dashboard marks fully rated recommendations as watched. You can mark it unwatched. Specific topic and Depth share one topic. You can share a label change to help the AI classify similar videos.
+Ratings update local preference and quality models. Their learned weights affect later rounds. Creator and tag exclusions apply to the next new round.
 
 | Action | Skill command | Purpose |
 | --- | --- | --- |

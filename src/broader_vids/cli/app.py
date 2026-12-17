@@ -346,6 +346,7 @@ def main(argv=None):
                         args.dimension,
                         args.value,
                         target=args.target,
+                        correction=args.correction,
                         level=args.level,
                     )
                 )

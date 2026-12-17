@@ -24,7 +24,8 @@ from broader_vids.recommendations.screening import (
 )
 
 
-CURRENT_RANKING_POLICY = ADAPTIVE_RANKING_POLICY
+LINEAR_TOPIC_COST_POLICY = 11
+CURRENT_RANKING_POLICY = LINEAR_TOPIC_COST_POLICY
 SUPPORTED_RANKING_POLICIES = (
     1,
     2,
@@ -35,6 +36,7 @@ SUPPORTED_RANKING_POLICIES = (
     SCREENING_RELEVANCE_POLICY,
     EXECUTED_QUERY_POLICY,
     SHORTLIST_RELEVANCE_POLICY,
+    ADAPTIVE_RANKING_POLICY,
     CURRENT_RANKING_POLICY,
 )
 
@@ -314,6 +316,11 @@ def rank_slate(
     }
     from broader_vids.recommendations.diversity import signature, same_topic
 
+    corrections = (learning or {}).get("structured", {}).get("corrections", {})
+    for item in pool:
+        correction = corrections.get(item["canonical_id"])
+        if correction:
+            item["effective_topic"] = correction[1]
     signatures = {
         item["canonical_id"]: signature(
             item,
@@ -390,6 +397,8 @@ def rank_slate(
         return scores[key][1]
 
     def selection_cost(repeats):
+        if ranking_policy_version >= LINEAR_TOPIC_COST_POLICY:
+            return 20 * repeats
         return min(16, 8 * repeats) if adaptive else 0
 
     def priority(item):

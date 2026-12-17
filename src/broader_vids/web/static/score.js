@@ -37,6 +37,14 @@ export function scoreDetails(item, weights) {
     '<p class="note">Scores belong to this recommendation round. New feedback affects later rounds.</p><h4 class="score-heading">Final score / 100</h4><table><thead><tr><th>Component</th><th>Score / 100</th><th>Weight</th><th>Points</th></tr></thead><tbody>' +
     rows +
     "</tbody></table>";
+  const original = item.quality_evidence?.topics?.specific?.[0];
+  if (item.effective_topic && item.effective_topic !== original)
+    html +=
+      '<h4 class="score-heading">Specific topic</h4><p>Original AI label · ' +
+      esc(original || "Unknown") +
+      "</p><p>Used for ranking · " +
+      esc(item.effective_topic) +
+      "</p>";
   if (item.ranking_adjustments?.version === 2) {
     const adjustment = item.ranking_adjustments;
     html +=
