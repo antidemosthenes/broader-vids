@@ -72,7 +72,11 @@ def score_details(store, item):
 
 def dashboard_state(store):
     from broader_vids.notifications import active_topic
-    from broader_vids.learning.feedback import details, context_from_features
+    from broader_vids.learning.feedback import (
+        details,
+        context_from_features,
+        restore_cleared_topics,
+    )
     from broader_vids.learning.features import capture
     from broader_vids.learning.annotations import latest_annotations, apply_annotation
 
@@ -172,6 +176,7 @@ def dashboard_state(store):
         )
         for item in items.values()
     }
+    restore_cleared_topics(store, contexts, structured)
     pending = {
         p: [
             v["payload"] for v in states.values() if v["pending"] and v["platform"] == p
@@ -753,7 +758,7 @@ def make_server(root, port=8765, *, control=None):
                 if value["action"] == "rate":
                     from broader_vids.learning.feedback import save_detail
 
-                    save_detail(
+                    result = save_detail(
                         store,
                         value["id"],
                         value.get("kind"),
@@ -764,7 +769,13 @@ def make_server(root, port=8765, *, control=None):
                         and value.get("level_source") == "ai"
                         else value.get("level"),
                         fit_model=False,
+                        correction=value.get("correction", False),
+                        expected_topic=value.get("expected_topic"),
                     )
+                    self.send(
+                        200, json.dumps({"saved": True, "details": result["details"]})
+                    )
+                    return
                 else:
                     if value["action"] not in {
                         "watched",

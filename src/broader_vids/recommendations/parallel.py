@@ -58,6 +58,8 @@ class Runtime:
         self.cancelled = threading.Event()
         self.stop_cause = None
         self._stop_lock = threading.Lock()
+        self.topic_indexes = {}
+        self.topic_lock = threading.Lock()
 
     def stop(self, platform, phase, reason):
         with self._stop_lock:

@@ -3,12 +3,13 @@ import json
 from broader_vids.exploration.domains import normalized
 from broader_vids.preferences import (
     canonical_identity,
+    ProfileConflict,
     current_recommendation_id,
     video_states,
     video_payload,
 )
 from broader_vids.storage import utc_now
-from broader_vids.learning.topic_labels import readable_labels
+from broader_vids.learning.topic_labels import readable_labels, label_problem
 
 
 CHOICES = {
@@ -43,13 +44,36 @@ def details(store, identifiers=None):
     for row in store.db.execute(query, args):
         value = json.loads(row["payload"])
         result.setdefault(row["canonical_id"], {})[row["dimension"]] = {
-            k: v for k, v in value.items() if k != "features"
+            k: v for k, v in value.items() if k not in {"features", "example_summary"}
         }
+    for ratings in result.values():
+        if "topic_interest" in ratings and "depth" in ratings:
+            ratings["depth"]["target"] = ratings["topic_interest"]["target"]
     return result
+
+
+def restore_cleared_topics(store, contexts, structured):
+    keys = [
+        key
+        for key, context in contexts.items()
+        if context.get("mapped_topic")
+        and "topic_interest" not in structured.get(key, {})
+    ]
+    if keys:
+        for (key,) in store.db.execute(
+            """SELECT k.value FROM json_each(?) AS k WHERE (
+                SELECT json_extract(payload,'$.value') FROM user_actions
+                WHERE canonical_id=k.value AND action='feedback'
+                AND json_extract(payload,'$.kind')='topic_interest'
+                ORDER BY id DESC LIMIT 1)='clear'""",
+            (json.dumps(keys),),
+        ):
+            contexts[key]["mapped_topic"] = None
 
 
 def context_from_features(features):
     return {
+        "mapped_topic": features.get("mapped_topic"),
         "topics": readable_labels(features.get("content_topics", []), 3),
         "domains": readable_labels(features.get("content_domains", []), 4),
         "audience_level": features.get("audience_level") or "unknown",
@@ -117,6 +141,8 @@ def save_detail(
     target="",
     level=None,
     fit_model=True,
+    correction=False,
+    expected_topic=None,
 ):
     infer_level = level is None
     if infer_level:
@@ -135,6 +161,10 @@ def save_detail(
         raise ValueError(
             "Supply a supported feedback dimension, choice, level and bounded text."
         )
+    if type(correction) is not bool or (correction and dimension != "topic_interest"):
+        raise ValueError("Only a specific topic can be a classification correction.")
+    if correction and value != "clear" and label_problem(target):
+        raise ValueError("Use a short topic name without links or instructions.")
     target = normalized(target)
     if value != "clear" and dimension != "quality_level" and not target:
         raise ValueError(
@@ -146,11 +176,29 @@ def save_detail(
 
     key = identity["canonical_id"]
     item = video_payload(store, key)
-    features = capture_rating(store, key, item=item) if value != "clear" else None
+    features = None
+    if value != "clear":
+        features = capture_rating(store, key, item=item)
+    elif dimension == "topic_interest":
+        topics = (item.get("quality_evidence") or {}).get("topics")
+        features = capture_rating(
+            store, key, item={**item, "quality_evidence": {"topics": topics}}
+        )
+    original = (features or {}).get("content_topics") or []
+    if dimension == "topic_interest" and value == "clear":
+        target = normalized(original[0]) if original else ""
+    if (
+        correction
+        and value != "clear"
+        and (not original or target in {normalized(x) for x in original})
+    ):
+        raise ValueError(
+            "Confirm only a new topic that differs from the AI suggestions."
+        )
     if dimension == "depth" and infer_level and features:
         inferred = features.get("audience_level")
         level = inferred if inferred in LEVELS else "unknown"
-    if features and dimension in {"topic_interest", "depth"}:
+    if features and value != "clear" and dimension in {"topic_interest", "depth"}:
         features = {
             **features,
             "topics": sorted(set(features.get("topics", [])) | {target}),
@@ -163,15 +211,48 @@ def save_detail(
     if features and dimension == "depth":
         features = {**features, "audience_level": level}
     payload = {"value": value, "target": target, "level": level}
+    if dimension == "topic_interest" and correction and value != "clear":
+        payload["correction"] = True
+        payload["example_summary"] = str(
+            (item.get("quality_evidence") or {}).get("summary") or ""
+        )[:180]
     if dimension == "depth":
         payload["level_source"] = (
             "user" if not infer_level else "ai" if level != "unknown" else "pending"
         )
-    if features:
+    if features and value != "clear":
         payload["features"] = features
     item_payload = json.dumps(item)
     with store.db:
         store.db.execute("BEGIN IMMEDIATE")
+        if dimension in ("topic_interest", "depth"):
+            active = details(store, [key]).get(key, {})
+            shared = active.get("topic_interest") or active.get("depth") or {}
+            if expected_topic is not None and expected_topic != shared.get(
+                "target", ""
+            ):
+                raise ProfileConflict(
+                    "The topic changed. Check the current topic and retry."
+                )
+            if (
+                correction
+                and value != "clear"
+                and target == features.get("mapped_topic")
+                and not (shared.get("correction") and shared["target"] == target)
+            ):
+                raise ValueError("Choose a label different from the suggested topic.")
+            other = "depth" if dimension == "topic_interest" else "topic_interest"
+            if other in active and (dimension == "topic_interest" or value != "clear"):
+                if not target:
+                    raise ValueError(
+                        "No AI topic is available. Clear Depth first or save a replacement topic."
+                    )
+                store.db.execute(
+                    """UPDATE feedback_details SET payload=json_remove(
+                    json_set(payload,'$.target',?), '$.correction','$.example_summary')
+                    WHERE canonical_id=? AND dimension=? AND json_extract(payload,'$.target')<>?""",
+                    (target, key, other, target),
+                )
         store.db.execute(
             "INSERT OR IGNORE INTO video_state VALUES(?,?,?,0,0,0,?)",
             (
@@ -185,7 +266,14 @@ def save_detail(
             "INSERT INTO user_actions(canonical_id,created_at,action,payload) VALUES(?,?,?,?)",
             (key, utc_now(), "feedback", json.dumps({"kind": dimension, **payload})),
         )
-        if dimension in {"topic_interest", "depth"} and value != "clear":
+        if (
+            dimension in {"topic_interest", "depth"}
+            and target
+            and (
+                value != "clear"
+                or (dimension == "topic_interest" and "depth" in active)
+            )
+        ):
             store.db.execute(
                 "INSERT OR IGNORE INTO feedback_scopes VALUES(?,?)",
                 (

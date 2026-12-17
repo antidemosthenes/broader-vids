@@ -219,6 +219,82 @@ class FeedbackWorkflowTests(unittest.TestCase):
         model = ensure_model(self.store)
         self.assertEqual(model["structured"]["video_levels"][self.key], "unknown")
 
+    def test_repeated_correction_survives_mapping_and_missing_evidence_cache(self):
+        item = self.item
+        item["quality_evidence"].update(
+            topics={"specific": ["game design"]}, evidence_run="a" * 32
+        )
+
+        def save(kind, choice, **kwargs):
+            with patch(
+                "broader_vids.learning.feedback.video_payload", return_value=item
+            ):
+                return save_detail(
+                    self.store, self.key, kind, choice, fit_model=False, **kwargs
+                )["details"]
+
+        save("topic_interest", "high", target="game showcase", correction=True)
+        item["effective_topic"] = "game showcase"
+        save("depth", "lighter", target="game showcase", level="advanced")
+        updated = save(
+            "topic_interest", "medium", target="game showcase", correction=True
+        )
+        self.assertTrue(updated["topic_interest"]["correction"])
+        self.assertIsNone(
+            capture_rating(self.store, self.key, item=item)["raw_quality"]
+        )
+        with patch("broader_vids.recommendations.quality.cached_quality") as cached:
+            cleared = save("topic_interest", "clear")
+        cached.assert_not_called()
+        self.assertEqual(cleared["depth"]["target"], "game design")
+        with self.assertRaisesRegex(ValueError, "suggested topic"):
+            save("topic_interest", "medium", target="game showcase", correction=True)
+
+    def test_shared_topic_moves_one_depth_observation_and_clear_restores_ai(self):
+        self.label()
+
+        def save(kind, value, **kwargs):
+            return save_detail(
+                self.store, self.key, kind, value, fit_model=False, **kwargs
+            )["details"]
+
+        save("depth", "deeper", target="functional analysis", level="advanced")
+        save("topic_interest", "high", target="Linear algebra", correction=True)
+        with self.assertRaisesRegex(ValueError, "topic changed"):
+            save(
+                "depth",
+                "suitable",
+                target="functional analysis",
+                expected_topic="functional analysis",
+            )
+        model = ensure_model(self.store)["structured"]
+        self.assertEqual(set(model["depth_models"]), {"linear algebra"})
+        self.assertEqual(model["depth_models"]["linear algebra"]["observations"], 1)
+        self.assertEqual(
+            model["corrections"][self.key][:2],
+            ["functional analysis", "linear algebra"],
+        )
+        depth = save("topic_interest", "clear")["depth"]
+        self.assertEqual(
+            (depth["level"], depth["target"], depth["value"]),
+            ("advanced", "functional analysis", "deeper"),
+        )
+        model = ensure_model(self.store)["structured"]
+        self.assertFalse(model["corrections"])
+        self.assertEqual(set(model["depth_models"]), {"functional analysis"})
+        from broader_vids.learning.feedback import restore_cleared_topics
+
+        contexts = {self.key: {"mapped_topic": "linear algebra"}}
+        restore_cleared_topics(self.store, contexts, {})
+        self.assertIsNone(contexts[self.key]["mapped_topic"])
+        save("topic_interest", "low", target="functional analysis")
+        self.assertEqual(
+            save("depth", "clear", target="functional analysis")["topic_interest"][
+                "target"
+            ],
+            "functional analysis",
+        )
+
     def test_depth_transfers_direction_without_training_domain_dislike(self):
         def fitted(value):
             row = {

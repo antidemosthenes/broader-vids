@@ -57,6 +57,7 @@ def fit_scoped(rows, profile, scopes=None, *, baseline=None, overrides=()):
     groups = {name: {} for name in ("topic_interest", "domain_interest", "depth")}
     actions = []
     video_topics, video_domains, video_levels = {}, {}, {}
+    corrections = {}
     for row in rows:
         if row["split"] != "train" or row["dimension"] not in groups:
             continue
@@ -72,7 +73,17 @@ def fit_scoped(rows, profile, scopes=None, *, baseline=None, overrides=()):
             continue
         dimension = row["dimension"]
         mapping = video_domains if dimension == "domain_interest" else video_topics
-        mapping.setdefault(row["id"], []).append(row["target"])
+        mapped = mapping.setdefault(row["id"], [])
+        if row["target"] not in mapped:
+            mapped.append(row["target"])
+        if dimension == "topic_interest" and row.get("correction"):
+            original = (row.get("features") or {}).get("content_topics") or []
+            if original:
+                corrections[row["id"]] = [
+                    original[0],
+                    row["target"],
+                    row.get("example_summary", ""),
+                ]
         if dimension == "depth":
             video_levels[row["id"]] = row.get("level") or "unknown"
     for name, cells in baseline.get("groups", {}).items():
@@ -124,6 +135,7 @@ def fit_scoped(rows, profile, scopes=None, *, baseline=None, overrides=()):
         "training_actions": actions,
         "pending_depth_level": pending_depth_count(rows, baseline),
         "video_topics": video_topics,
+        "corrections": corrections,
         "video_domains": video_domains,
         "video_levels": video_levels,
         "depth_models": fit_depth(rows, baseline.get("depth_models")),

@@ -238,6 +238,10 @@ def _publish(
             "The profile changed; start a new run to rescore with the revised profile."
         )
     save = save or (lambda: store.save(run))
+    if run["settings"].get("interest_alignment_version", 0) >= 4 and not run[
+        "state"
+    ].get("learning_snapshot"):
+        freeze_learning(store, run)
     prepare_alignment(
         store, run, save, remaining, runner=alignment_runner, runtime=runtime
     )

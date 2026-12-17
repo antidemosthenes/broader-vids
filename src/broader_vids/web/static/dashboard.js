@@ -1,6 +1,8 @@
 import {
   state,
   ratingGroups,
+  draftKey,
+  savedTopic,
   contextKey,
   selectedId,
   entries,
@@ -236,11 +238,34 @@ const actions = {
     }
   },
   rate(id, kind, payload, key, original) {
-    mutate(key, { action: "rate", id, kind, ...payload }, () => {
-      updateRating(id, kind, payload);
-      if (!state.drafts.has(key) || equal(state.drafts.get(key), original))
-        state.drafts.delete(key);
-    });
+    const shared = kind === "topic_interest" || kind === "depth";
+    const topicKey = draftKey(id, "topic_interest");
+    const draft = state.drafts.get(topicKey);
+    const current = savedTopic(record(id).details);
+    if (shared && draft && draft.expected_topic !== current) {
+      draft.expected_topic = current;
+      state.notes.set(key, {
+        kind: "error",
+        text: current
+          ? `Saved topic changed to “${current}”. Check your draft and retry.`
+          : "The saved topic was cleared. Check your draft and retry.",
+      });
+      review?.update();
+      return;
+    }
+    const expected = shared ? { expected_topic: current } : {};
+    mutate(
+      key,
+      { action: "rate", id, kind, ...expected, ...payload },
+      (result) => {
+        updateRating(id, kind, payload, result.details);
+        if (!state.drafts.has(key) || equal(state.drafts.get(key), original))
+          state.drafts.delete(key);
+        const remaining = state.drafts.get(topicKey);
+        if (shared && remaining)
+          remaining.expected_topic = savedTopic(result.details);
+      },
+    );
   },
   video(id, action) {
     mutate(`video:${id}`, { action, id }, () =>

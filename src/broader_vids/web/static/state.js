@@ -45,6 +45,9 @@ export function record(id) {
     : current || calibration || { details: {}, feedback_context: {} };
 }
 
+export const savedTopic = (details) =>
+  details?.topic_interest?.target ?? details?.depth?.target ?? "";
+
 export function entries() {
   if (state.view === "calibration")
     return state.calibration
@@ -61,11 +64,26 @@ export function updateRecord(id, fields) {
   if (calibration) Object.assign(calibration, fields);
 }
 
-export function updateRating(id, dimension, payload) {
+export function updateRating(id, dimension, payload, saved) {
   const details = { ...record(id).details };
-  if (payload.value === "clear") delete details[dimension];
+  if (saved && ["topic_interest", "depth"].includes(dimension)) {
+    for (const field of ["topic_interest", "depth"]) {
+      if (saved[field]) details[field] = saved[field];
+      else delete details[field];
+    }
+  } else if (payload.value === "clear") delete details[dimension];
   else details[dimension] = { ...payload };
-  updateRecord(id, { details });
+  const context = record(id).feedback_context;
+  if (
+    dimension === "topic_interest" &&
+    payload.value === "clear" &&
+    context?.mapped_topic
+  )
+    updateRecord(id, {
+      details,
+      feedback_context: { ...context, mapped_topic: null },
+    });
+  else updateRecord(id, { details });
 }
 
 export function applyTagRules({ tags, tag_revision = 0 }) {

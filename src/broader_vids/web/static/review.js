@@ -1,4 +1,4 @@
-import { state, record, draftKey, ratingGroups } from "./state.js";
+import { state, record, draftKey, ratingGroups, savedTopic } from "./state.js";
 import { el, button, link, platformName } from "./ui.js";
 
 export function createReview(item, actions) {
@@ -9,26 +9,50 @@ export function createReview(item, actions) {
   const reason = el("p", "review-reason");
   root.append(title, creatorName, reason);
   const forms = [];
+  const topic = el("input", "text-input");
+  const normalized = (text) =>
+    text
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}+#*]+/gu, " ")
+      .trim();
   for (const [dimension, label] of ratingGroups) {
     const form = el("form", "rating-form");
     const fieldset = el("fieldset", "rating-group");
     fieldset.append(el("legend", "", label));
     const key = draftKey(id, dimension);
-    const target = el("input", "text-input");
-    const suggestions = el("datalist");
-    suggestions.id = `suggestions-${dimension}-${id.replace(/[^a-zA-Z0-9]/g, "_")}`;
-    const level = el("select", "select-input");
+    const specific = dimension === "topic_interest";
+    const depth = dimension === "depth";
+    const target = specific
+      ? topic
+      : dimension === "domain_interest"
+        ? el("input", "text-input")
+        : null;
+    const correction = specific ? el("input") : null;
+    const confirmLabel = specific ? el("label", "toggle-label") : null;
+    function showCorrection(data) {
+      const context = data.feedback_context || {};
+      const saved = data.details?.topic_interest;
+      const labels = context.topics || [];
+      const text = normalized(topic.value);
+      confirmLabel.hidden =
+        !text ||
+        !labels.length ||
+        labels.some((x) => normalized(x) === text) ||
+        (normalized(context.mapped_topic || "") === text &&
+          !(saved?.correction && normalized(saved.target) === text));
+      if (confirmLabel.hidden) correction.checked = false;
+    }
+    const suggestions = target ? el("datalist") : null;
+    const level = depth ? el("select", "select-input") : null;
     const radios = [];
     let source = "ai";
-    if (dimension !== "quality_level") {
+    if (target) {
+      suggestions.id = `suggestions-${dimension}-${id.replace(/[^a-zA-Z0-9]/g, "_")}`;
       const targetLabel = el(
         "label",
         "field-label",
-        dimension === "domain_interest"
-          ? "Subject"
-          : dimension === "depth"
-            ? "Topic for depth feedback"
-            : "Topic",
+        specific ? "Topic" : "Subject",
       );
       target.type = "text";
       target.maxLength = 120;
@@ -38,7 +62,15 @@ export function createReview(item, actions) {
       targetLabel.append(target);
       fieldset.append(targetLabel, suggestions);
     }
-    if (dimension === "depth") {
+    if (specific) {
+      correction.type = "checkbox";
+      confirmLabel.append(
+        correction,
+        el("span", "", "Use this correction to improve future topic labels."),
+      );
+      fieldset.append(confirmLabel);
+    }
+    if (depth) {
       const levelLabel = el("label", "field-label", "Video level");
       for (const [value, text] of [
         ["unknown", "Unknown"],
@@ -51,18 +83,17 @@ export function createReview(item, actions) {
       fieldset.append(levelLabel);
     }
     const options = el("div", "rating-options");
-    const values =
-      dimension === "depth"
-        ? [
-            ["deeper", "Too basic"],
-            ["suitable", "About right"],
-            ["lighter", "Too advanced"],
-          ]
-        : [
-            ["high", "High"],
-            ["medium", "Medium"],
-            ["low", "Low"],
-          ];
+    const values = depth
+      ? [
+          ["deeper", "Too basic"],
+          ["suitable", "About right"],
+          ["lighter", "Too advanced"],
+        ]
+      : [
+          ["high", "High"],
+          ["medium", "Medium"],
+          ["low", "Low"],
+        ];
     for (const [value, text] of values) {
       const option = el("label", "rating-option");
       const input = el("input");
@@ -79,8 +110,16 @@ export function createReview(item, actions) {
     message.setAttribute("role", "status");
     const read = () => ({
       value: radios.find((input) => input.checked)?.value || "",
-      target: target.value,
-      level: dimension === "depth" ? level.value : "unknown",
+      ...(target ? { target: target.value } : {}),
+      ...(specific
+        ? {
+            correction: correction.checked,
+            expected_topic:
+              state.drafts.get(key)?.expected_topic ??
+              savedTopic(record(id).details),
+          }
+        : {}),
+      level: level?.value ?? "unknown",
       level_source: source,
     });
     const remember = () => {
@@ -89,8 +128,15 @@ export function createReview(item, actions) {
       updateFooter();
     };
     radios.forEach((input) => input.addEventListener("input", remember));
-    target.addEventListener("input", remember);
-    level.addEventListener("change", () => {
+    target?.addEventListener("input", () => {
+      if (specific) {
+        correction.checked = false;
+        showCorrection(record(id));
+      }
+      remember();
+    });
+    if (specific) correction.addEventListener("change", remember);
+    level?.addEventListener("change", () => {
       source = "user";
       remember();
     });
@@ -116,13 +162,22 @@ export function createReview(item, actions) {
         updateFooter();
         return;
       }
-      actions.rate(id, dimension, payload, key, payload);
+      actions.rate(
+        id,
+        dimension,
+        depth ? { ...payload, target: topic.value } : payload,
+        key,
+        payload,
+      );
     };
     function updateFooter(data = record(id)) {
       const note = state.notes.get(key);
       const unrated = !data.details?.[dimension];
       const dirty = state.drafts.has(key);
-      const busy = state.busy.has(key);
+      const busy =
+        state.busy.has(key) ||
+        ((specific || depth) &&
+          state.busy.has(draftKey(id, specific ? "depth" : "topic_interest")));
       message.textContent =
         dirty && !busy && note?.kind !== "error" ? "Unsaved" : note?.text || "";
       message.className = `field-status ${note?.kind || ""}`;
@@ -134,7 +189,17 @@ export function createReview(item, actions) {
           : `Saved rating for ${label}.`,
       );
       save.disabled = busy;
-      clear.disabled = busy || (!dirty && unrated);
+      clear.disabled =
+        busy ||
+        (!dirty &&
+          unrated &&
+          !(
+            specific &&
+            (data.feedback_context?.mapped_topic ||
+              (data.details?.depth?.target &&
+                data.details.depth.target !==
+                  data.feedback_context?.topics?.[0]))
+          ));
     }
     function update(data) {
       const context = data.feedback_context || {};
@@ -150,15 +215,29 @@ export function createReview(item, actions) {
         radios.forEach(
           (input) => (input.checked = input.value === prior.value),
         );
-        target.value = prior.target ?? choices[0] ?? "";
-        source = prior.level_source === "user" ? "user" : "ai";
-        level.value =
-          source === "user"
-            ? prior.level
-            : context.audience_level || prior.level || "unknown";
+        if (target)
+          target.value =
+            prior.target ??
+            (specific
+              ? (data.details?.depth?.target ?? context.mapped_topic)
+              : null) ??
+            choices[0] ??
+            "";
+        if (specific) {
+          correction.checked = !!prior.correction;
+          showCorrection(data);
+        }
+        if (depth) {
+          source = prior.level_source === "user" ? "user" : "ai";
+          level.value =
+            source === "user"
+              ? prior.level
+              : context.audience_level || prior.level || "unknown";
+        }
       }
-      if (suggestions.dataset.choices !== JSON.stringify(choices)) {
-        suggestions.dataset.choices = JSON.stringify(choices);
+      const choicesKey = suggestions && JSON.stringify(choices);
+      if (suggestions && suggestions.dataset.choices !== choicesKey) {
+        suggestions.dataset.choices = choicesKey;
         suggestions.replaceChildren(
           ...choices.map((value) => new Option(value, value)),
         );

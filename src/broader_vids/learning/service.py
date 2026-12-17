@@ -48,6 +48,7 @@ def change_epoch(
         else current_baseline(store, identity_only=True)
     )
     return {
+        "shared_topic_version": 1,
         "imported_baseline": baseline["id"] if baseline else None,
         "feedback": store.db.execute(
             "SELECT COALESCE(MAX(id),0) FROM user_actions WHERE action='feedback'"
@@ -107,6 +108,9 @@ def capture_rating(store, identifier, *, item=None):
             observation = cached_quality(store, observation["evidence_run"]) or {}
         except (ValueError, OSError, KeyError, TypeError):
             observation = {}
+        if not observation:
+            # Keep the published topic available without trusting an unverified quality grade.
+            observation = {"topics": item["quality_evidence"].get("topics")}
     return apply_annotation(
         effective_features(capture(item, observation), revision),
         annotation,
@@ -163,6 +167,14 @@ def source_data(store, *, baseline_override=None, profile_override=None):
             )
         ],
     }
+    targets_by_video = {
+        row["id"]: row["target"]
+        for row in data["details"]
+        if row["dimension"] == "topic_interest"
+    }
+    for row in data["details"]:
+        if row["dimension"] == "depth" and row["id"] in targets_by_video:
+            row["target"] = targets_by_video[row["id"]]
     if baseline:
         data["baseline"] = baseline["parameters"]
         data["local_overrides"] = [

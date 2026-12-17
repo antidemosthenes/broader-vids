@@ -17,7 +17,11 @@ from broader_vids.storage import utc_now
 
 
 def calibration_list(store, *, latest=False, active=False):
-    from broader_vids.learning.feedback import details, context_from_features
+    from broader_vids.learning.feedback import (
+        details,
+        context_from_features,
+        restore_cleared_topics,
+    )
     from broader_vids.learning.evidence import latest_revisions, effective_features
 
     query = "SELECT * FROM calibration_items"
@@ -72,6 +76,9 @@ def calibration_list(store, *, latest=False, active=False):
                 annotations.get(row["canonical_id"]),
             )
         )
+    restore_cleared_topics(
+        store, {r["canonical_id"]: r["feedback_context"] for r in rows}, structured
+    )
     return rows
 
 

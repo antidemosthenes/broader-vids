@@ -180,6 +180,7 @@ def parser():
         choices=("high", "medium", "low", "deeper", "suitable", "lighter", "clear"),
     )
     rate.add_argument("--target", default="")
+    rate.add_argument("--correction", action="store_true")
     rate.add_argument(
         "--level",
         choices=("unknown", "introductory", "intermediate", "advanced"),

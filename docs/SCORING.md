@@ -27,7 +27,7 @@ The engine requires a verified playable duration greater than sixty seconds and 
 The saved evidence quality must reach 60 points out of 100.
 For new assessments without a usable transcript, subtract ten points from quality after adding the duration prior, with a floor of zero.
 The same deduction applies to the learned quality component during ranking.
-New rounds use ranking policy 10. For playable duration $t$ in seconds, the short-video deduction is
+New rounds use ranking policy 11. For playable duration $t$ in seconds, the short-video deduction is
 
 $$
 P_{\mathrm{short}}(t)=30\max\left(0,\min\left(1,\frac{720-t}{660}\right)\right).
@@ -120,7 +120,7 @@ The screening model uses verified video context and does not infer quality.
 It uses audience depth only when evidence or the user verifies the video level.
 It does not use speculative quality estimates.
 Screening policy 5 retains the 71 familiar and 29 exploratory eligible-pool targets.
-Policy 10 orders the completed pool using the inspection priority $I=S_{\mathrm{screen}}-P_{\mathrm{short}}(t)$.
+Policies 10 and 11 order the completed pool using the inspection priority $I=S_{\mathrm{screen}}-P_{\mathrm{short}}(t)$.
 Here $t$ is the metadata duration. A negative priority does not exclude the video.
 The engine favors queries with fewer selections. For several origins, the largest count applies.
 Higher inspection priority wins a tie. The canonical ID resolves equal priorities.
@@ -273,7 +273,7 @@ Randomness enters discovery rather than adding a random final-score bonus.
 This score component measures creator diversity.
 Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
 Under ranking policies 7 and 8, a search candidate must match at least one source intent before admission.
-Policies 9 and 10 check ranked candidates against the selected topic and the query that ran.
+Policies 9 through 11 check ranked candidates against the selected topic and the query that ran.
 The engine excludes clear mismatches before assessment. It checks uncertain matches against assessed content before selection.
 A close facet can match the subject. An incidental mention or shared category cannot establish relevance.
 An independent Home result can enter through that source.
@@ -286,11 +286,13 @@ The engine first prefers countries or territories outside the previous published
 It relaxes this destination preference if it needs the remaining candidates to fill the list.
 A list without that destination ends its cooldown.
 Policies 1 through 9 prefer the lowest overlap count before comparing scores.
-For policy 10, let $n_i$ count earlier overlapping selections. Count each earlier video once.
+Policy 10 subtracts eight points per overlap, up to 16 points. Saved rounds retain their original policy.
+For policy 11, let $n_i$ count earlier overlapping videos in the same platform list.
+Count each earlier video once, even if several criteria match. The cost has no cap.
 The engine selects the highest priority $U_i$ within the applicable destination group.
 
 $$
-C_i=\min(16,8n_i),\qquad U_i=S_i-C_i.
+C_i=20n_i,\qquad U_i=S_i-C_i.
 $$
 
 A negative priority remains valid. Ties favor the higher final score, fewer overlaps, then the greater canonical ID.
@@ -313,7 +315,7 @@ Published historical lists retain their saved scores.
 Later runs use the current model.
 
 Provisional previews use the round's saved ranking policy and accepted interest mappings.
-For policies 5 through 10, let $L$ be the final score after learned calibration.
+For policies 5 through 11, let $L$ be the final score after learned calibration.
 The published score is
 
 $$
@@ -378,7 +380,15 @@ Depth feedback then adjusts interest for the assessed topic and audience level.
 Direct feedback for that level takes precedence over transferred depth fit.
 
 Several matching topic scores use an average.
-Custom topic labels transfer only to matching normalized labels.
+A saved topic change moves the active depth observation to the same target and retains its level and response.
+Each video contributes at most one active observation per dimension.
+For older conflicting targets, the specific interest target takes precedence. Imported aggregate counts remain unchanged.
+
+Alignment policy 4 can match a new primary topic to an established label.
+User-approved corrections for the same video take precedence over model matches.
+The effective primary replaces the original primary for preference lookup and overlap detection.
+Independent secondary labels remain available. The original label stays in the quality evidence.
+The mapping changes no quality grade. Only a saved rating contributes an observation.
 
 ### Depth fit
 

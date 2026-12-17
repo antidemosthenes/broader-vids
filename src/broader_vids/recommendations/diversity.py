@@ -60,6 +60,7 @@ def signature(item, observation, *, origins=None, destinations=(), executed=Fals
     topics = readable_topics(observation.get("topics") or {})
     labels = topics.get("specific", []) if topics.get("confidence") != "low" else []
     primary = labels[0] if labels and isinstance(labels[0], str) else ""
+    primary = item.get("effective_topic") or primary
     primary = unicodedata.normalize("NFKC", primary).casefold()
     primary = normalized(re.sub(r"(?<=\w)[’']s\b", "", primary))
     tags = item.get("engagement", {}).get("tags") or []
