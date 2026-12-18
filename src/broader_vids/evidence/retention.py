@@ -86,6 +86,15 @@ def _discard_failed_media(store, run, *, dry_run=False):
     return {**result, "files": removed, "bytes": removed_bytes}
 
 
+def cancelled_assessment(state):
+    return (
+        state.get("failure", {}).get("category") == "cancelled"
+        and not state.get("retryable_failure", True)
+        and state.get("phase") == "prepared"
+        and not state.get("assessments")
+    )
+
+
 def _validated_augmented(store, run):
     from broader_vids.evidence.assessment import validate_card
     from broader_vids.evidence.service import verify_bundle
@@ -93,6 +102,13 @@ def _validated_augmented(store, run):
 
     state = run["state"]
     assessment = state.get("assessments", {}).get("augmented")
+    if not assessment and cancelled_assessment(state) and state.get("replaced_by"):
+        replacement = store.get(state["replaced_by"])
+        if (
+            replacement["state"].get("inherited_from") == run["id"]
+            and replacement["settings"].get("cache_key") == run["settings"]["cache_key"]
+        ):
+            assessment = replacement["state"]["assessments"].get("augmented")
     if not assessment:
         return False
     verify_bundle(store, run)
@@ -254,3 +270,8 @@ def inherit_bundle(store, source, target, *, source_owner=None):
         target["state"]["phase"] = "prepared"
         target["status"] = "prepared"
         store.save(target)
+        if cancelled_assessment(source["state"]) and target["settings"][
+            "cache_key"
+        ] == source["settings"].get("cache_key"):
+            source["state"]["replaced_by"] = target["id"]
+            store.save(source)

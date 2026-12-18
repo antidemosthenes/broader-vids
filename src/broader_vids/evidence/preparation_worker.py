@@ -46,6 +46,7 @@ def _prepare_bounded_owned(
     cancelled,
     attempt_token=None,
     lease_owner=None,
+    youtube_pacing=None,
 ):
     Store.validate_id(identifier)
     if (
@@ -79,6 +80,7 @@ def _prepare_bounded_owned(
             "seconds": seconds,
             "bytes": byte_limit,
             "cookies": cookies,
+            "youtube_pacing": youtube_pacing,
             "attempt_token": attempt_token,
             "lease_owner": lease_owner,
         }
@@ -150,6 +152,15 @@ def _prepare_bounded_owned(
                 diagnostics.close()
 
 
+def interrupted_usage(progress, token, observed, limit):
+    if not token or progress.get("token") != token:
+        return limit, True
+    uncertainty = progress.get("unreported_byte_bound", 0)
+    return min(limit, max(observed, progress.get("new_bytes", 0)) + uncertainty), bool(
+        uncertainty
+    )
+
+
 def prepare_bounded(
     root,
     identifier,
@@ -160,6 +171,7 @@ def prepare_bounded(
     cancelled,
     attempt_token=None,
     lease_owner=None,
+    youtube_pacing=None,
 ):
     Store.validate_id(identifier)
     store = Store(root)
@@ -180,6 +192,7 @@ def prepare_bounded(
                     cancelled,
                     attempt_token,
                     owner,
+                    youtube_pacing,
                 )
             except BaseException as error:
                 if not isinstance(error, ProcessCleanupError):
@@ -207,15 +220,8 @@ def prepare_bounded(
                     )
                     observed = max(0, resources.get("media_download_bytes", 0) - before)
                     if attempt_token:
-                        known = progress.get("token") == attempt_token
-                        charge = (
-                            min(
-                                byte_limit,
-                                max(observed, progress.get("new_bytes", 0))
-                                + progress.get("unreported_byte_bound", 0),
-                            )
-                            if known
-                            else byte_limit
+                        charge, upper_bound = interrupted_usage(
+                            progress, attempt_token, observed, byte_limit
                         )
                         state.setdefault("preparation_usage", {})[attempt_token] = (
                             charge
@@ -225,8 +231,7 @@ def prepare_bounded(
                         ] = {
                             "observed_bytes": observed,
                             "charged_bytes": charge,
-                            "upper_bound": not known
-                            or bool(progress.get("unreported_byte_bound")),
+                            "upper_bound": upper_bound,
                             "interrupted": True,
                         }
                         state["preparation_receipt"] = attempt_token
@@ -269,6 +274,7 @@ def main():
             cookie_jar=jar,
             lease_owner=request.get("lease_owner"),
             attempt_token=request.get("attempt_token"),
+            youtube_pacing=request.get("youtube_pacing"),
         )
         record_preparation_receipt(
             store, request["run_id"], request["attempt_token"], before
@@ -278,31 +284,34 @@ def main():
 
 
 def record_preparation_receipt(store, identifier, token, before):
+    if token is None:
+        return
     with store.db:
         store.db.execute("BEGIN IMMEDIATE")
-        current = store.get(identifier)
-        usage = max(0, current["state"]["resources"]["media_download_bytes"] - before)
-        if token is not None:
-            path = "$.preparation_usage." + json.dumps(token)
-            store.db.execute(
-                "UPDATE runs SET state=json_set(state,'$.preparation_receipt',?,?,?),updated_at=? WHERE id=?",
-                (token, path, usage, utc_now(), identifier),
-            )
-            details = "$.preparation_usage_details." + json.dumps(token)
-            store.db.execute(
-                "UPDATE runs SET state=json_set(state,?,json(?)) WHERE id=?",
-                (
-                    details,
-                    json.dumps(
-                        {
-                            "observed_bytes": usage,
-                            "charged_bytes": usage,
-                            "upper_bound": False,
-                        }
-                    ),
-                    identifier,
+        total = store.db.execute(
+            "SELECT json_extract(state,'$.resources.media_download_bytes') FROM runs WHERE id=?",
+            (identifier,),
+        ).fetchone()[0]
+        usage = max(0, total - before)
+        key = json.dumps(token)
+        store.db.execute(
+            "UPDATE runs SET state=json_set(state,'$.preparation_receipt',?,?,?, ?,json(?)),updated_at=? WHERE id=?",
+            (
+                token,
+                "$.preparation_usage." + key,
+                usage,
+                "$.preparation_usage_details." + key,
+                json.dumps(
+                    {
+                        "observed_bytes": usage,
+                        "charged_bytes": usage,
+                        "upper_bound": False,
+                    }
                 ),
-            )
+                utc_now(),
+                identifier,
+            ),
+        )
 
 
 if __name__ == "__main__":

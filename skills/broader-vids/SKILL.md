@@ -185,9 +185,11 @@ Use `login bilibili --confirm` to request verification from that browser.
 Do not request pasted credentials or cookies.
 Stop on access challenges or unknown response schemas.
 Use the current pause reason and its `recovery` link. The `first_failure` link can refer to an earlier video.
-If YouTube asks the anonymous metadata client to confirm it is human, suggest waiting about a minute.
+For a YouTube human check during screening, suggest waiting about a minute.
+For an evidence challenge, use the current recovery message and identify the blocked stage.
+Both platforms stop scheduling work. Submitted assessments can finish within their existing limits.
 The user can then say “continue” without opening a browser first.
-If the check repeats, offer the video link for manual review.
+If the check repeats, suggest a longer wait and offer the current video link for manual review.
 For other YouTube sign-in requests, show the link and ask the user to restore access before continuing.
 Broader Vids does not use the browser sign-in.
 Do not skip the challenged candidate, switch clients, or retry the challenge automatically.

@@ -1,8 +1,6 @@
 from contextlib import closing, contextmanager
-import errno
 import http.client
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -10,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from broader_vids.storage import exclusive_file
 from broader_vids.identity import identify
 from broader_vids.processes import run_bounded
 
@@ -269,34 +268,8 @@ def enqueue(store, run):
 def _delivery_lock(store, platform, *, wait=0):
     folder = store.root / ".dashboard" / "ntfy"
     folder.mkdir(parents=True, exist_ok=True)
-    # The OS releases this lock when the sender exits, including after a crash.
-    with (folder / f"{platform}.lock").open("a+b") as handle:
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            def acquire():
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            def acquire():
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-        deadline = time.monotonic() + wait
-        while True:
-            try:
-                acquire()
-                break
-            except OSError as error:
-                if error.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    yield False
-                    return
-                time.sleep(min(0.05, remaining))
-        yield True
+    with exclusive_file(folder / f"{platform}.lock", wait) as handle:
+        yield bool(handle)
 
 
 def _claim(store, run_id, retry_from):

@@ -234,7 +234,7 @@ class CaptionTests(unittest.TestCase):
     def test_error_messages_redact_signed_urls_and_authentication_values(self):
         message = public_error(
             ValueError(
-                "HTTP 412 SESSDATA=secret-value https://example.com/?token=private bili_jct=csrf-value"
+                "HTTP 412 SESSDATA=secret-value https://example.com/?token=private bili_jct=csrf-value VISITOR_INFO1_LIVE=private YSC=private VISITOR_PRIVACY_METADATA=private"
             )
         )
         self.assertNotIn("secret-value", message)
@@ -901,6 +901,22 @@ class EvidencePipelineTests(unittest.TestCase):
         self.assertEqual((state["model_calls"], state["submitted_images"]), (0, 0))
         self.assertFalse(state["attempts"])
         self.assertFalse(calls)
+        from broader_vids.processes import WorkerCancellation
+        from broader_vids.token_usage import _member_calls
+
+        pending = WorkerCancellation(lambda: False, lambda: False)
+        with patch(
+            "broader_vids.evidence.assessment.worker_runner",
+            return_value=unittest.mock.Mock(
+                side_effect=InterruptedError("cancelled during login")
+            ),
+        ):
+            stopped = assess_evidence(
+                self.store, identifier, "augmented", cancel_event=pending
+            )
+        self.assertEqual(stopped["state"]["model_calls"], 0)
+        self.assertEqual(stopped["state"]["submitted_images"], 0)
+        self.assertEqual(_member_calls(self.store, stopped), [])
         root = self.store.root / "evidence" / identifier
         self.assertFalse(list(root.glob(".submission-*")))
         completed = assess_evidence(self.store, identifier, model_runner=model)

@@ -28,7 +28,11 @@ from broader_vids.evidence.scoring import RUBRIC_VERSION
 from broader_vids.storage import utc_now
 from broader_vids.processes import run_bounded
 from broader_vids.identity import identify
-from broader_vids.evidence.retention import released_media, inherit_bundle
+from broader_vids.evidence.retention import (
+    cancelled_assessment,
+    released_media,
+    inherit_bundle,
+)
 
 
 from broader_vids.worker_context import (
@@ -170,6 +174,8 @@ def create_evidence(
         (cache_key, identity["platform"]),
     ):
         previous = store.get(row[0])
+        if cancelled_assessment(previous["state"]):
+            continue
         if previous["settings"].get("rubric_version") != RUBRIC_VERSION:
             continue
         if (
@@ -318,6 +324,7 @@ def prepare_evidence(
     cancel_event=None,
     lease_owner=None,
     attempt_token=None,
+    youtube_pacing=None,
 ):
     if asr_model not in {None, "tiny", "base", "small"}:
         raise ValueError("The bounded ASR trial supports tiny, base or small models.")
@@ -423,11 +430,22 @@ def prepare_evidence(
                     fetcher.max_file_bytes = settings["max_bytes"]
                     if hasattr(fetcher, "configure_audio"):
                         fetcher.configure_audio(bool(asr_model))
+                    if youtube_pacing and run["platform"] == "youtube":
+                        fetcher.youtube_gate = (
+                            store.root / "evidence" / ".youtube-metadata.lock",
+                            *youtube_pacing,
+                        )
                     stage("metadata")
                     previous_selection = (state.get("metadata") or {}).get(
                         "selected_streams"
                     )
-                    info = fetcher.metadata(settings["identity"])
+                    try:
+                        info = fetcher.metadata(settings["identity"])
+                    finally:
+                        if getattr(fetcher, "metadata_attempts", None):
+                            state.setdefault("metadata_attempts", []).extend(
+                                fetcher.metadata_attempts
+                            )
                     if hasattr(fetcher, "fit_format_to_budget"):
                         info = fetcher.fit_format_to_budget(
                             info, root, previous_selection=previous_selection
@@ -669,10 +687,6 @@ def prepare_evidence(
                 if fetcher is not None and hasattr(fetcher, "close"):
                     if getattr(fetcher, "logger", None) is not None:
                         state["download_diagnostics"] = list(fetcher.logger.messages)
-                    if getattr(fetcher, "metadata_attempts", None):
-                        state.setdefault("metadata_attempts", []).extend(
-                            fetcher.metadata_attempts
-                        )
                     if getattr(fetcher, "download_attempts", None):
                         state.setdefault("download_attempts", []).extend(
                             fetcher.download_attempts

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import hashlib
 import errno
 import copy
@@ -66,7 +67,7 @@ def public_error(error):
     message = re.sub(r"\x1b\[[0-9;]*m", "", str(error))
     message = re.sub(r"https?://\S+", "<url>", message)
     message = re.sub(
-        r"(?i)(SESSDATA|bili_jct|DedeUserID|access_token|refresh_token|cookie)\s*[=:]\s*[^\s,;]+",
+        r"(?i)(SESSDATA|bili_jct|DedeUserID|VISITOR_INFO1_LIVE|VISITOR_PRIVACY_METADATA|YSC|access_token|refresh_token|cookie)\s*[=:]\s*[^\s,;]+",
         r"\1=<redacted>",
         message,
     )
@@ -536,18 +537,73 @@ class VideoFetcher:
                 )
             time.sleep(min(0.1, max(0, end - time.monotonic())))
 
+    @contextmanager
+    def _metadata_slot(self, attempt):
+        gate = getattr(self, "youtube_gate", None)
+        if not gate:
+            yield
+            return
+        from broader_vids.storage import exclusive_file
+
+        path, interval, invocation = gate
+        queued = time.monotonic()
+        with exclusive_file(path, max(0, self.deadline - time.monotonic())) as handle:
+            if not handle:
+                raise EvidencePending(
+                    "YouTube metadata queue timed out.", retryable=True
+                )
+            handle.seek(0)
+            timestamp, _, blocked = handle.read(64).partition(b" ")
+            if blocked == invocation.encode("ascii"):
+                raise EvidencePending(
+                    "YouTube extraction cancelled after a verification challenge.",
+                    category="cancelled",
+                    retryable=True,
+                )
+            try:
+                previous = float(timestamp)
+            except ValueError:
+                previous = None
+            now = time.monotonic()
+            if previous is not None and 0 <= now - previous < interval:
+                self._wait_before_retry(0, scale=interval - (now - previous))
+            self._check_download_budget()
+            started = time.monotonic()
+            handle.seek(0)
+            handle.truncate()
+            handle.write(str(started).encode())
+            handle.flush()
+            attempt.update(
+                queue_seconds=round(started - queued, 3),
+                interval_seconds=interval,
+                gap_seconds=round(started - previous, 3)
+                if previous is not None and 0 <= previous <= started
+                else None,
+            )
+            try:
+                yield
+            except Exception as error:
+                # Stop waiting extractors before the parent receives the access failure.
+                if access_challenge(error):
+                    handle.write(b" " + invocation.encode("ascii"))
+                    handle.flush()
+                raise
+
     def metadata(self, identity):
         if identity["platform"] == "bilibili":
             self.ydl.params["format_sort"] = ["res", "br", "size"]
         for number in range(1 + MAX_VIDEO_RETRIES):
             self._check_download_budget()
-            self.ydl.params["socket_timeout"] = min(
-                15, max(0.1, self.deadline - time.monotonic())
-            )
             attempt = {"number": number + 1}
             started = time.monotonic()
             try:
-                info = self.ydl.extract_info(identity["url"], download=False)
+                with self._metadata_slot(attempt):
+                    started = time.monotonic()
+                    self.ydl.params["socket_timeout"] = min(
+                        15, max(0.1, self.deadline - started)
+                    )
+                    attempt["started_at"] = time.time()
+                    info = self.ydl.extract_info(identity["url"], download=False)
                 attempt["status"] = "completed"
                 break
             except Exception as error:
@@ -577,7 +633,8 @@ class VideoFetcher:
                 ) from None
             finally:
                 attempt["seconds"] = round(time.monotonic() - started, 3)
-                self.metadata_attempts.append(attempt)
+                if "started_at" in attempt:
+                    self.metadata_attempts.append(attempt)
         if info.get("_type") in {"playlist", "multi_video"}:
             entries = list(info.get("entries") or [])
             if len(entries) != 1:

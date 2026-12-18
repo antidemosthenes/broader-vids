@@ -98,6 +98,8 @@ def candidate_failures(store, run):
         category = (failure or {}).get("category")
         if recovered:
             stop_reason = "recovered"
+        elif category == "access":
+            stop_reason = "access_challenge"
         elif category == "insufficient_evidence":
             stop_reason = "assessment_insufficient_evidence"
         elif category in {"media_size", "media_timeout", "attempt_limit"}:
