@@ -18,9 +18,10 @@ from broader_vids.evidence.retention import discard_failed_media
 from broader_vids.evidence.service import create_evidence, prepare_evidence
 from broader_vids.evidence.preparation_worker import (
     prepare_bounded,
+    interrupted_usage,
     record_preparation_receipt,
 )
-from broader_vids.http import BudgetExhausted
+from broader_vids.http import BudgetExhausted, youtube_session_options
 from broader_vids.recommendations.budgets import assessment_call_limit, model_call_count
 from broader_vids.recommendations.originality import provenance, assessment_context
 from broader_vids.recommendations.quality import (
@@ -31,12 +32,33 @@ from broader_vids.recommendations.quality import (
 from broader_vids.recommendations.retries import (
     retry_candidate,
     begin_candidate_attempt,
-    release_cancelled_attempt,
+    record_interruption,
 )
+from broader_vids.processes import WorkerCancellation
 from broader_vids.storage import Store
 from broader_vids.time_budget import effective_limit, report_limit
 from broader_vids.creators import excluded as excluded_creator
 from broader_vids.worker_context import host_options
+
+
+def visitor_cookies(session, platform):
+    jar = youtube_session_options(session, platform).get("cookie_jar")
+    if not jar:
+        return None
+    return tuple(
+        c
+        for c in jar
+        if c.name in {"VISITOR_INFO1_LIVE", "VISITOR_PRIVACY_METADATA", "YSC"}
+        and c.domain.lstrip(".").lower() in {"youtube.com", "www.youtube.com"}
+        and not c.is_expired()
+    )
+
+
+_RECOVERED_STAGES = {
+    "metadata": {"captions", "download", "verification", "frames", "prepared"},
+    "captions": {"download", "verification", "frames", "prepared"},
+    "download": {"verification", "frames", "prepared"},
+}
 
 
 class Runtime:
@@ -56,14 +78,20 @@ class Runtime:
             for platform in ("youtube", "bilibili")
         }
         self.cancelled = threading.Event()
+        self.hard_stop = threading.Event()
+        self.invocation = uuid.uuid4().hex
+        self.youtube_ready = threading.Event()
+        self.youtube_ready.set()
+        self.draining = False
         self.stop_cause = None
         self._stop_lock = threading.Lock()
         self.topic_indexes = {}
         self.topic_lock = threading.Lock()
 
-    def stop(self, platform, phase, reason):
+    def stop(self, platform, phase, reason, *, drain=False):
         with self._stop_lock:
             if self.stop_cause is None:
+                self.draining = drain
                 self.stop_cause = {
                     "platform": platform,
                     "phase": phase,
@@ -122,11 +150,17 @@ def process_candidate(root, work, settings, runtime, cookie_jar, cancelled):
 
     identifier = work["evidence_run"]
 
-    class Cancellation:
-        def is_set(self):
-            return cancelled.is_set() or runtime.cancelled.is_set()
+    def stopped():
+        return cancelled.is_set() or runtime.cancelled.is_set()
 
-    cancellation = Cancellation()
+    def stop_submitted():
+        return (
+            runtime.hard_stop.is_set()
+            or remaining() <= 0
+            or (not runtime.draining and stopped())
+        )
+
+    cancellation = WorkerCancellation(stopped, stop_submitted)
     try:
         with store.lease(identifier) as owner:
             return _process_owned(
@@ -200,8 +234,9 @@ def _process_owned(
                 path = "$.preparation_usage." + json.dumps(work["preparation_token"])
                 with store.db:
                     store.db.execute(
-                        "UPDATE runs SET state=json_remove(state,?) WHERE id=?",
-                        (path, identifier),
+                        "UPDATE runs SET state=json_set(json_remove(state,?), '$.preparation_progress', "
+                        "json_object('token',?,'stage','starting','new_bytes',0,'unreported_byte_bound',0)) WHERE id=?",
+                        (path, work["preparation_token"], identifier),
                     )
                 prepare_bounded(
                     store.root,
@@ -212,6 +247,9 @@ def _process_owned(
                     cookie_jar,
                     cancellation,
                     attempt_token=work["preparation_token"],
+                    youtube_pacing=(work["youtube_interval"], runtime.invocation)
+                    if "youtube_interval" in work
+                    else None,
                     lease_owner=owner,
                 )
                 prepared = store.get(identifier)
@@ -289,6 +327,7 @@ def assess_parallel(
     runtime=None,
     worker=process_candidate,
     quality_lookup=cached_quality,
+    visitor_session=None,
 ):
     state, settings = run["state"], run["settings"]
     runtime = runtime or Runtime(models=settings.get("workers", 4))
@@ -308,32 +347,41 @@ def assess_parallel(
             state["model_calls"] += max(
                 0, child["state"]["model_calls"] - work["base_calls"]
             )
-        downloaded = max(
-            0, child["state"]["resources"]["media_download_bytes"] - work["base_bytes"]
+        evidence = child["state"]
+        observed = max(
+            0, evidence["resources"]["media_download_bytes"] - work["base_bytes"]
         )
-        usage = (
-            child["state"]
-            .get("preparation_usage", {})
-            .get(work.get("preparation_token"))
-        )
-        if work.get("accounting_version") == 2 and usage is not None:
-            downloaded = usage
-            detail = (
-                child["state"]
-                .get("preparation_usage_details", {})
-                .get(work.get("preparation_token"), {})
-            )
-            if detail.get("upper_bound"):
-                state["download_bytes_is_upper_bound"] = True
-        elif work.get("accounting_version") == 2 and not work.get("preparation_needed"):
-            downloaded = 0
-        elif work.get("preparation_needed") and (
-            work.get("accounting_version") == 2
-            or child["state"].get("preparation_receipt") != work["preparation_token"]
+        token = work.get("preparation_token")
+        charged, upper_bound = observed, False
+        if work.get("accounting_version") == 2:
+            receipt = evidence.get("preparation_usage", {}).get(token)
+            if receipt is not None:
+                charged = receipt
+                upper_bound = (
+                    evidence.get("preparation_usage_details", {})
+                    .get(token, {})
+                    .get("upper_bound")
+                )
+            elif work.get("preparation_needed"):
+                charged, upper_bound = interrupted_usage(
+                    evidence.get("preparation_progress", {}),
+                    token,
+                    observed,
+                    work["bytes"],
+                )
+            else:
+                charged = 0
+        elif (
+            work.get("preparation_needed")
+            and evidence.get("preparation_receipt") != token
         ):
-            downloaded = max(downloaded, work["bytes"])
+            charged, upper_bound = max(observed, work["bytes"]), True
+        if upper_bound:
             state["download_bytes_is_upper_bound"] = True
-        state["download_bytes"] += downloaded
+        state["download_bytes"] += charged
+        state["observed_download_bytes"] = (
+            state.get("observed_download_bytes", 0) + observed
+        )
         metrics = state.setdefault("runtime_metrics", {})
         for name, value in child["state"].get("timings", {}).items():
             metrics[name] = metrics.get(name, 0) + max(
@@ -358,11 +406,6 @@ def assess_parallel(
             0,
             child["state"]["resources"]["preparation_seconds"]
             - work.get("base_preparation_seconds", 0),
-        )
-        state["observed_download_bytes"] = state.get(
-            "observed_download_bytes", 0
-        ) + max(
-            0, child["state"]["resources"]["media_download_bytes"] - work["base_bytes"]
         )
         captions = child["state"].get("captions")
         if captions:
@@ -442,6 +485,19 @@ def assess_parallel(
         )
         save()
 
+    blocked = state.get("youtube_blocked", {})
+    recovery_key = blocked.get("video")
+
+    def finish_recovery():
+        nonlocal recovery_key
+        recovery_key = None
+        state.pop("youtube_blocked", None)
+        runtime.youtube_ready.set()
+
+    if recovery_key:
+        queue.sort(key=lambda pair: pair[0]["canonical_id"] != recovery_key)
+        if not queue or queue[0][0]["canonical_id"] != recovery_key:
+            finish_recovery()
     progress()
     if not queue:
         return
@@ -449,7 +505,7 @@ def assess_parallel(
         raise BudgetExhausted(
             "Insufficient time for another bounded worker; progress is checkpointed."
         )
-    jar = None
+    jar = visitor_cookies(visitor_session, run["platform"])
     futures, stop_reason = {}, None
     assessment_limit = assessment_call_limit(settings)
     jobs = {}
@@ -463,6 +519,7 @@ def assess_parallel(
                 while (
                     queue
                     and len(futures) < settings.get("workers", 4)
+                    and not (recovery_key and futures)
                     and not stop_reason
                 ):
                     if runtime.cancelled.is_set() or cancelled.is_set():
@@ -485,6 +542,8 @@ def assess_parallel(
                         break
                     item, context = queue[0]
                     key = item["canonical_id"]
+                    if recovery_key and key != recovery_key:
+                        finish_recovery()
                     if (
                         state.get("candidate_attempt_counts", {}).get(key, 0)
                         >= 1 + MAX_VIDEO_RETRIES
@@ -593,6 +652,10 @@ def assess_parallel(
                             "preparation_seconds"
                         ],
                     }
+                    if run["platform"] == "youtube":
+                        work["youtube_interval"] = (
+                            10 if state.get("youtube_challenges") else 5
+                        )
                     inflight[key] = work
                     assessment_jobs[key] = identifier
                     save()
@@ -631,8 +694,7 @@ def assess_parallel(
                             "worker",
                         )
                         observation["failure"] = failure
-                        if failure["category"] == "cancelled":
-                            release_cancelled_attempt(state, key)
+                        challenged = record_interruption(run, key, failure)
                         issue = {
                             "canonical_id": key,
                             "evidence_run": work["evidence_run"],
@@ -648,31 +710,53 @@ def assess_parallel(
                         if observation.get("status") == "pending":
                             if failure["scope"] != "candidate":
                                 stop_reason = stop_reason or failure["reason"]
-                                cancelled.set()
                                 runtime.stop(
-                                    run["platform"], failure["stage"], failure["reason"]
+                                    run["platform"],
+                                    failure["stage"],
+                                    failure["reason"],
+                                    drain=challenged,
                                 )
+                                cancelled.set()
                             elif retry_candidate(state, key, observation):
                                 item = next(
                                     i
                                     for i in state["shortlist"]
                                     if i["canonical_id"] == key
                                 )
-                                queue.append((item, assessment_context(item)))
+                                if recovery_key == key:
+                                    queue.insert(0, (item, assessment_context(item)))
+                                else:
+                                    queue.append((item, assessment_context(item)))
+                    if (
+                        recovery_key == key
+                        and not stop_reason
+                        and observation.get("status") != "pending"
+                    ):
+                        finish_recovery()
                     progress()
                 if time.monotonic() - last_heartbeat >= 1:
-                    state["active_workers"] = {
-                        key: store.get(work["evidence_run"])["state"].get(
-                            "stage", "queued"
-                        )
-                        for work in futures.values()
-                        for key in [work["canonical_id"]]
-                    }
+                    active = state["active_workers"] = {}
+                    for work in futures.values():
+                        key = work["canonical_id"]
+                        stage, token, checkpoint = store.db.execute(
+                            "SELECT json_extract(state,'$.stage'),json_extract(state,'$.preparation_progress.token'),"
+                            "json_extract(state,'$.preparation_progress.stage') FROM runs WHERE id=?",
+                            (work["evidence_run"],),
+                        ).fetchone()
+                        active[key] = stage or "queued"
+                        if (
+                            recovery_key == key
+                            and not stop_reason
+                            and token == work["preparation_token"]
+                            and checkpoint in _RECOVERED_STAGES[blocked["stage"]]
+                        ):
+                            finish_recovery()
                     save()
                     last_heartbeat = time.monotonic()
                 if stop_reason and not futures:
                     break
         except BaseException:
+            runtime.hard_stop.set()
             cancelled.set()
             raise
     progress()

@@ -12,6 +12,7 @@ from broader_vids.processes import (
     CommandLaunchDenied,
     CommandLaunchNotFound,
     ProcessCleanupError,
+    WorkerCancellation,
     run_bounded,
 )
 
@@ -178,6 +179,7 @@ class ProcessTests(unittest.TestCase):
             timer.cancel()
 
     def test_worker_input_and_output_are_preserved_without_pipe_deadlocks(self):
+        token = WorkerCancellation(lambda: False, lambda: False)
         result = run_bounded(
             [
                 sys.executable,
@@ -186,7 +188,9 @@ class ProcessTests(unittest.TestCase):
             ],
             input="A unicode input: 数学",
             timeout=5,
+            cancelled=token,
         )
+        self.assertTrue(token.submitted)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), "A unicode input: 数学")
         self.assertEqual(result.stderr.strip(), "diagnostic")

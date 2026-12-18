@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,38 @@ def data_root(override=None):
                 "Invalid saved data selection; use broader-vids data use PATH or data reset through the Node launcher."
             ) from error
     return default
+
+
+@contextmanager
+def exclusive_file(path, wait):
+    # The OS releases this lock when the owner exits, including after a crash.
+    with path.open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            def acquire():
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            def acquire():
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                acquire()
+                break
+            except OSError as error:
+                if error.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    yield False
+                    return
+                time.sleep(min(0.05, remaining))
+        yield handle
 
 
 def mark_profile(root):

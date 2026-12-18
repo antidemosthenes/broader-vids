@@ -405,7 +405,14 @@ The engine saves attempt counts before worker dispatch. Continuation cannot gran
 Manual cancellation preserves that allowance.
 Exhausted candidates become unavailable while other candidates continue.
 Caption access challenges pause the affected platform.
-In a combined round, any platform pause cancels unfinished work on both platforms.
+A pause stops new work on both platforms.
+For YouTube evidence access challenges, submitted assessments can finish within their existing limits.
+The engine checkpoints interrupted downloads. Unstarted transfers use no media allowance.
+A profile lock serializes YouTube evidence metadata requests across preparation processes.
+The lock file stores a monotonic timestamp and, after a challenge, a random execution ID.
+The ID stops waiting workers from starting another extraction during the same execution.
+Downloads can overlap after metadata retrieval.
+Workers receive only selected anonymous YouTube visitor cookies from the current screening session.
 Completed results remain available. Continuation requires a new user request.
 Reports preserve the first failure separately from later cancellation messages.
 Preparation checkpoints record transfer progress for interrupted-byte accounting.

@@ -20,6 +20,57 @@ from test_recommendations import candidate, quality
 
 
 class ParallelTests(unittest.TestCase):
+    def test_challenge_recovery_prioritizes_current_video_and_preserves_attempts(self):
+        run, save = self.run_fixture(count=2)
+        state = run["state"]
+        first, second = [v["canonical_id"] for v in state["shortlist"]]
+        state["youtube_blocked"] = {"video": second, "stage": "metadata"}
+        state["youtube_challenges"] = 1
+        seen = []
+
+        def worker(root, work, *args):
+            seen.append((work["canonical_id"], work["youtube_interval"]))
+            return {
+                "status": "pending",
+                "reason": "verification",
+                "evidence_run": work["evidence_run"],
+                "failure": {
+                    "scope": "platform",
+                    "category": "access",
+                    "stage": "metadata",
+                    "reason": "verification",
+                },
+            }
+
+        runtime = Runtime()
+        runtime.youtube_ready.clear()
+        with self.assertRaises(EvidencePending):
+            assess_parallel(self.store, run, save, lambda: 100, runtime, worker)
+        self.assertEqual(seen, [(second, 10)])
+        self.assertEqual(state["candidate_attempt_counts"][second], 0)
+        self.assertEqual(state["recovery"]["challenges"], 2)
+        self.assertTrue(state["recovery"]["url"].endswith(second.split(":")[1]))
+        self.assertTrue(runtime.draining)
+        self.assertFalse(runtime.youtube_ready.is_set())
+        self.assertNotIn(first, state["assessment_jobs"])
+
+    def test_prelaunch_cancellation_has_zero_download_charge(self):
+        run, save = self.run_fixture(count=1)
+
+        def interrupted(*args, **kwargs):
+            raise InterruptedError("cancelled before startup")
+
+        with (
+            patch(
+                "broader_vids.evidence.preparation_worker._prepare_bounded_owned",
+                side_effect=interrupted,
+            ),
+            self.assertRaises(EvidencePending),
+        ):
+            assess_parallel(self.store, run, save, lambda: 100)
+        self.assertEqual(run["state"]["download_bytes"], 0)
+        self.assertEqual(run["state"]["observed_download_bytes"], 0)
+
     def test_validation_repair_can_use_the_saved_total_call_allowance(self):
         run, save = self.run_fixture(count=35, calls=37)
         first = run["state"]["shortlist"][0]["canonical_id"]
@@ -255,6 +306,7 @@ class ParallelTests(unittest.TestCase):
         child["state"]["phase"] = "prepared"
         self.store.save(child)
         checked = []
+        runtime = Runtime()
 
         def assert_owned(local, key, *args, **kwargs):
             other = Store(local.root)
@@ -262,6 +314,14 @@ class ParallelTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     with other.lease(key):
                         pass
+                if "cancel_event" in kwargs:
+                    event = kwargs["cancel_event"]
+                    runtime.stop("youtube", "metadata", "challenge", drain=True)
+                    self.assertTrue(event.is_set())
+                    event.submitted = True
+                    self.assertFalse(event.is_set())
+                    runtime.hard_stop.set()
+                    self.assertTrue(event.is_set())
                 checked.append(None)
                 return local.get(key)
             finally:
@@ -292,7 +352,7 @@ class ParallelTests(unittest.TestCase):
                 self.store.root,
                 work,
                 {"asr_model": None},
-                Runtime(),
+                runtime,
                 None,
                 threading.Event(),
             )
@@ -812,6 +872,34 @@ class ParallelTests(unittest.TestCase):
         digest = path.with_name("digest.md").read_text(encoding="utf-8")
         self.assertIn("0.0 seconds remain in the shared time allowance", digest)
         self.assertEqual(digest.count("320 metadata requests"), 2)
+
+    def test_batch_does_not_launch_sibling_on_repeated_challenge(self):
+        identifier = create_batch(
+            self.store,
+            max_seconds=100,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+        children = self.store.get(identifier)["state"]["children"]
+        youtube = self.store.get(children["youtube"])
+        youtube["state"].update(
+            phase="assess",
+            youtube_blocked={"video": "youtube:0000000001A", "stage": "metadata"},
+        )
+        self.store.save(youtube)
+        launched = []
+
+        def runner(local, child, **kwargs):
+            launched.append(child)
+            run = local.get(child)
+            run.update(status="paused", reason="challenge")
+            local.save(run)
+            return run
+
+        self.assertEqual(
+            execute_batch(self.store, identifier, runner)["status"], "paused"
+        )
+        self.assertEqual(launched, [children["youtube"]])
 
     def test_both_platforms_run_concurrently_under_one_deadline(self):
         identifier = create_batch(

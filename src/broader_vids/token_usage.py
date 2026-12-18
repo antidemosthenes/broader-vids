@@ -80,7 +80,9 @@ def capture(usage):
         callback(usage)
 
 
-def tracked_call(store, owner, source, stage, attempt, runner, *args, **kwargs):
+def tracked_call(
+    store, owner, source, stage, attempt, runner, *args, submission=None, **kwargs
+):
     receipt = {
         "version": 1,
         "call_id": uuid.uuid4().hex,
@@ -116,8 +118,11 @@ def tracked_call(store, owner, source, stage, attempt, runner, *args, **kwargs):
             measured(usage)
         save("completed")
         return result, usage
-    except BaseException:
-        save("failed")
+    except BaseException as error:
+        unsubmitted = submission is not None and submission.cancelled_before_submission(
+            error
+        )
+        save("not_submitted" if unsubmitted else "failed")
         raise
     finally:
         _CAPTURE.reset(token)
@@ -200,7 +205,7 @@ def _member_calls(store, run):
     ):
         call = json.loads(row[0])
         ledger[call["call_id"]] = call
-    calls = list(ledger.values())
+    calls = [call for call in ledger.values() if call.get("status") != "not_submitted"]
     legacy = (
         []
         if run["settings"].get("token_usage_version") == 1

@@ -54,6 +54,32 @@ class Reply(io.BytesIO):
 
 
 class MetadataSessionTests(unittest.TestCase):
+    def test_evidence_receives_only_anonymous_youtube_visitor_cookies(self):
+        from types import SimpleNamespace
+        from broader_vids.recommendations.parallel import visitor_cookies
+
+        expired = cookie("YSC")
+        expired.expires = 1
+        session = SimpleNamespace(
+            run={"platform": "youtube"},
+            transport="anonymous_http",
+            request_gate=None,
+            clock=None,
+            sleeper=None,
+            cookies=[
+                cookie("VISITOR_INFO1_LIVE"),
+                cookie("SID"),
+                expired,
+                cookie("YSC", domain=".notyoutube.com"),
+            ],
+        )
+        self.assertEqual(
+            [c.name for c in visitor_cookies(session, "youtube")],
+            ["VISITOR_INFO1_LIVE"],
+        )
+        self.assertIsNone(visitor_cookies(session, "bilibili"))
+        self.assertIsNone(visitor_cookies(None, "youtube"))
+
     def test_parallel_workers_keep_server_cookies_and_bilibili_remains_concurrent(self):
         for platform in ("youtube", "bilibili"):
             with (

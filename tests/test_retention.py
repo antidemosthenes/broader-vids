@@ -322,6 +322,31 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cached_quality(self.store, self.identifier)
 
+    def test_cancelled_bundle_released_only_after_verified_replacement(self):
+        old = self.store.get(self.identifier)
+        old["state"].update(
+            model_calls=2, failure={"category": "cancelled"}, retryable_failure=False
+        )
+        self.store.save(old)
+        replacement = create_evidence(
+            self.store,
+            "https://www.youtube.com/watch?v=imYQJOgUx7Y",
+            reasoning_effort="low",
+            assessment_model="fixture-model",
+        )
+        self.assertNotEqual(self.identifier, replacement)
+        self.assertEqual(
+            compact_evidence(self.store, self.identifier)["status"], "retained"
+        )
+        self.assertTrue(self.media.exists())
+        result = assess_evidence(
+            self.store, replacement, "augmented", lambda *args: (card("augmented"), {})
+        )
+        self.assertFalse(self.media.exists())
+        self.assertFalse(Path(result["state"]["media"]["path"]).exists())
+        verify_bundle(self.store, self.store.get(self.identifier))
+        self.assertIsNotNone(cached_quality(self.store, replacement))
+
     def test_unfinished_and_baseline_only_media_is_preserved(self):
         preview = cleanup_storage(self.store)
         self.assertEqual(preview["retained_runs"], 1)

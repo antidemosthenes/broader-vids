@@ -16,6 +16,42 @@ from broader_vids.evidence.failures import failure_details
 
 
 class DownloadStabilityTests(unittest.TestCase):
+    def test_youtube_extraction_gate_serializes_workers_and_spaces_retries(self):
+        from pathlib import Path
+        from broader_vids.storage import exclusive_file
+
+        now = [100.0]
+
+        def advance(delay):
+            now[0] += delay
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("time.monotonic", side_effect=lambda: now[0]),
+            patch("time.sleep", side_effect=advance),
+        ):
+            gate = Path(folder) / "metadata.lock"
+            fetcher = VideoFetcher.__new__(VideoFetcher)
+            fetcher.deadline = 200
+            fetcher.byte_limit = 100
+            fetcher.downloaded_bytes = 0
+            for interval, expected in [(5, 100), (5, 105), (10, 115)]:
+                fetcher.youtube_gate = (gate, interval, "first")
+                with fetcher._metadata_slot({}):
+                    with exclusive_file(gate, 0) as second:
+                        self.assertFalse(second)
+                    self.assertEqual(now[0], expected)
+            with self.assertRaisesRegex(ValueError, "Sign in"):
+                with fetcher._metadata_slot({}):
+                    raise ValueError("Sign in to confirm you’re not a bot")
+            with self.assertRaises(EvidencePending) as stopped:
+                with fetcher._metadata_slot({}):
+                    self.fail("Another extraction started after an access challenge")
+            self.assertEqual(stopped.exception.category, "cancelled")
+            fetcher.youtube_gate = (gate, 10, "next")
+            with fetcher._metadata_slot({}):
+                self.assertEqual(now[0], 135)
+
     def test_backup_route_survives_real_ytdlp_single_stream_reselection(self):
         with tempfile.TemporaryDirectory() as directory:
             fetcher = VideoFetcher(1024 * 1024, time.monotonic() + 30)

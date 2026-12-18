@@ -1491,7 +1491,11 @@ Pacing waits count toward an optional saved time allowance.
 The [yt-dlp request-rate guidance](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#common-youtube-errors) recommends longer waits between downloads when rate limits occur.
 YouTube can still require sign-in or verification.
 Such a response pauses the platform without an automatic retry or a negative video rating.
-For a “not a bot” message during metadata retrieval, wait about a minute.
+For a human check during screening, wait about a minute.
+For evidence retrieval, the engine starts YouTube metadata requests at least five seconds apart.
+After a challenge, wait a few minutes. Wait longer if the challenge repeats.
+On continuation, the engine checks the affected video first.
+It uses ten-second spacing for the rest of that round.
 Then ask to continue the saved round. You can do this without opening the video.
 If the message returns, check the video in your browser for a verification prompt.
 For other sign-in requests, restore access before you continue.

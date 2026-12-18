@@ -221,7 +221,10 @@ Worker cookies do not appear in reports or model inputs.
 An incomplete YouTube player response can receive one retry through the same request path.
 Both attempts consume the existing time and request allowances.
 Identity mismatches and explicit sign-in or access denials pause the route without an automatic retry.
-If YouTube requests a human check for the anonymous client, wait about a minute.
+For a human check during screening, wait about a minute.
+For a check during evidence retrieval, wait a few minutes.
+When you continue, the engine checks the affected video first.
+If the challenge repeats, wait longer before you continue.
 You can then ask to continue without opening the video.
 If the check repeats, use the video link to check for a prompt.
 Broader Vids does not use your browser sign-in.

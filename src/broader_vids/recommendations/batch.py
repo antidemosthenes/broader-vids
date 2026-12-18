@@ -210,7 +210,22 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
             return run
         runtime = Runtime(models=run["settings"]["workers"])
 
+        youtube = saved_children["youtube"]
+        if (
+            youtube["state"].get("youtube_blocked")
+            and youtube["state"].get("phase") == "assess"
+        ):
+            runtime.youtube_ready.clear()
+
         def platform_work(platform, child):
+            if platform == "bilibili":
+                while not runtime.youtube_ready.wait(0.1):
+                    if runtime.cancelled.is_set():
+                        return platform, {
+                            "run_id": child,
+                            "status": "paused",
+                            "reason": "Waiting for YouTube access.",
+                        }
             local = Store(store.root)
             try:
                 result = runner(
@@ -242,6 +257,8 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
                 )
                 raise
             finally:
+                if platform == "youtube" and not runtime.cancelled.is_set():
+                    runtime.youtube_ready.set()
                 local.close()
 
         run["state"].pop("stop_cause", None)
@@ -303,6 +320,7 @@ def execute_batch(store, identifier, runner=execute_recommendation, *, progress=
                         )
                         last_progress = time.monotonic()
             except BaseException as error:
+                runtime.hard_stop.set()
                 runtime.cancelled.set()
                 run.update(
                     status="paused",

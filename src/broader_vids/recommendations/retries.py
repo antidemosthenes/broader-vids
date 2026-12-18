@@ -48,8 +48,37 @@ def retry_candidate(state, key, observation):
     return True
 
 
-def release_cancelled_attempt(state, key):
+def record_interruption(run, key, failure):
+    state = run["state"]
+    challenged = (
+        run["platform"] == "youtube"
+        and failure["category"] == "access"
+        and failure["stage"] in {"metadata", "captions", "download"}
+    )
+    if failure["category"] != "cancelled" and not challenged:
+        return False
+    if challenged and not state.get("recovery"):
+        _record_challenge(state, key, failure)
+
     counts = state.get("candidate_attempt_counts", {})
     if key in counts:
         counts[key] = max(0, counts[key] - 1)
         state.setdefault("candidate_retry_counts", {})[key] = max(0, counts[key] - 1)
+    return challenged
+
+
+def _record_challenge(state, key, failure):
+    count = state.get("youtube_challenges", 0) + 1
+    state["youtube_challenges"] = count
+    state["youtube_blocked"] = {"video": key, "stage": failure["stage"]}
+    message = "Check the video for access restrictions before continuing."
+    if "not a bot" in failure["reason"].casefold():
+        wait = "longer" if count > 1 else "a few minutes"
+        message = f"Wait {wait} before continuing. Browser review is optional."
+    state["recovery"] = {
+        "action": "review_youtube_access",
+        "url": "https://www.youtube.com/watch?v=" + key.split(":", 1)[-1],
+        "stage": "evidence_" + failure["stage"],
+        "challenges": count,
+        "message": message + " Browser sign-in does not transfer to the worker.",
+    }

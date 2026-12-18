@@ -76,7 +76,7 @@ from broader_vids.recommendations.learning_snapshot import (
 from broader_vids.recommendations.retries import (
     retry_candidate,
     begin_candidate_attempt,
-    release_cancelled_attempt,
+    record_interruption,
 )
 from broader_vids.recommendations.screening import (
     CURRENT_SCREENING_POLICY,
@@ -640,6 +640,7 @@ def execute_recommendation(
                 model_slot,
             ):
                 freeze_learning(store, run)
+            http = None
             if state["phase"] in {"discovery", "enrich"}:
                 http = http_factory(
                     store,
@@ -795,6 +796,7 @@ def execute_recommendation(
                         remaining,
                         runtime,
                         quality_lookup=cached_quality,
+                        visitor_session=http if isinstance(http, PublicHttp) else None,
                     )
                 cache = evidence_candidates(
                     store, run, state["shortlist"][state["assessment_index"] :]
@@ -941,8 +943,7 @@ def execute_recommendation(
                                 "failure": failure,
                             }
                             state["evidence"][key] = pending
-                            if failure["category"] == "cancelled":
-                                release_cancelled_attempt(state, key)
+                            record_interruption(run, key, failure)
                             if failure["scope"] != "candidate" or failure[
                                 "category"
                             ] in {"cancelled", "budget", "access", "storage"}:
@@ -987,6 +988,10 @@ def execute_recommendation(
                                 )
                     if observation:
                         state["evidence"][key] = observation
+                    if state.get("youtube_blocked", {}).get("video") == key:
+                        state.pop("youtube_blocked")
+                        if runtime is not None:
+                            runtime.youtube_ready.set()
                     state["assessment_index"] += 1
                     save()
             if remaining() <= 0:

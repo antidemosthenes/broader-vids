@@ -13,6 +13,24 @@ WINDOWS_LAUNCH_MISSING = (
 )
 
 
+class WorkerCancellation:
+    """Only a launched prompt can finish during a graceful stop."""
+
+    def __init__(self, before, after):
+        self.before = before
+        self.after = after
+        self.submitted = False
+
+    def is_set(self):
+        return self.after() if self.submitted else self.before()
+
+    def cancelled_before_submission(self, error):
+        return not self.submitted and (
+            isinstance(error, InterruptedError)
+            or getattr(error, "category", None) == "cancelled"
+        )
+
+
 class ProcessCleanupError(PermissionError):
     pass
 
@@ -114,6 +132,10 @@ def run_bounded(command, *, timeout, input=None, env=None, cwd=None, cancelled=N
         if input is not None:
             source.write(input.encode("utf-8"))
             source.seek(0)
+            if cancelled is not None and cancelled.is_set():
+                raise InterruptedError(
+                    "The parent cancelled this worker before submission."
+                )
         process = start_owned(
             command,
             stdin=source if input is not None else subprocess.DEVNULL,
@@ -124,6 +146,8 @@ def run_bounded(command, *, timeout, input=None, env=None, cwd=None, cancelled=N
             **options,
         )
         try:
+            if input is not None and isinstance(cancelled, WorkerCancellation):
+                cancelled.submitted = True
             deadline = time.monotonic() + timeout
             while process.poll() is None:
                 if cancelled is not None and cancelled.is_set():

@@ -23,7 +23,11 @@ from broader_vids.evidence.scoring import (
     adjusted_quality,
 )
 from broader_vids.storage import utc_now
-from broader_vids.processes import CommandLaunchNotFound, run_bounded
+from broader_vids.processes import (
+    CommandLaunchNotFound,
+    WorkerCancellation,
+    run_bounded,
+)
 from broader_vids.evidence.inputs import (
     INPUT_VERSION,
     caption_blocks,
@@ -611,6 +615,12 @@ def assess_evidence(
                 raise ValueError("The evidence invocation time budget is exhausted.")
             started = time.monotonic()
             attempt = None
+            submission = (
+                cancel_event
+                if model_runner is run_codex
+                and isinstance(cancel_event, WorkerCancellation)
+                else None
+            )
             try:
                 from broader_vids.token_usage import tracked_call
 
@@ -679,6 +689,7 @@ def assess_evidence(
                         output,
                         images,
                         min(180, remaining),
+                        submission=submission,
                     )
                 if not output.is_file():
                     atomic_json(output, card)
@@ -737,6 +748,15 @@ def assess_evidence(
                 subprocess.TimeoutExpired,
             ) as error:
                 failure = save_failure(run, error, "assessment")
+                if (
+                    attempt is not None
+                    and submission is not None
+                    and submission.cancelled_before_submission(error)
+                ):
+                    state["attempts"].pop()
+                    state["model_calls"] -= 1
+                    state["submitted_images"] -= len(frames)
+                    attempt = None
                 state["retryable_failure"] = (
                     state["model_calls"] < run["settings"]["max_model_calls"]
                     and state["submitted_images"] + len(frames)
@@ -768,6 +788,12 @@ def assess_evidence(
 
             try:
                 compact_evidence(store, identifier, lease_owner=owner)
+                source = state.get("inherited_from")
+                if (
+                    source
+                    and store.get(source)["state"].get("replaced_by") == identifier
+                ):
+                    compact_evidence(store, source)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 saved = store.get(identifier)
                 saved["state"]["cleanup_issue"] = type(error).__name__
