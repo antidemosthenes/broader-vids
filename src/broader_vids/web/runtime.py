@@ -213,7 +213,7 @@ def _stop_server(root, session):
     return not active(session)
 
 
-def dashboard(root, operation="open", *, port=8765, open_browser=True):
+def dashboard(root, operation="open", *, port=8765, open_browser=True, section=None):
     for key, child in list(_children.items()):
         if child.poll() is not None:
             child.wait()
@@ -321,6 +321,8 @@ def dashboard(root, operation="open", *, port=8765, open_browser=True):
                 raise
             _children[instance] = child
         result = public_state(root, session)
+    if section == "youtube-api":
+        result["url"] += "/#youtube-api"
     if open_browser:
         try:
             result["browser_opened"] = bool(webbrowser.open(result["url"], new=2))

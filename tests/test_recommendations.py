@@ -346,6 +346,9 @@ class RecommendationTests(unittest.TestCase):
         self.assertTrue(all(checked))
 
     def setUp(self):
+        self.enterContext(
+            patch("broader_vids.youtube_api.provider_settings", return_value={})
+        )
         self.directory = tempfile.TemporaryDirectory()
         self.store = Store(self.directory.name)
         self.profile = set_profile(self.store, ["math"])

@@ -347,6 +347,8 @@ def normalized_domain(node):
 
 
 def observe_query(store, run, task, items, receipt):
+    from broader_vids import youtube_api
+
     if not task.get("node_id"):
         return
     from broader_vids.discovery.queries import anchor_hits
@@ -359,9 +361,12 @@ def observe_query(store, run, task, items, receipt):
         not request
         or request["outcome"] != "ok"
         or json.loads(request["detail"]) != receipt
-        or receipt.get("transport") != "anonymous_http"
+        or receipt.get("transport")
+        != (youtube_api.API if youtube_api.official(run) else "anonymous_http")
     ):
         raise ValueError("Topic activation requires a successful source receipt.")
+    if youtube_api.official(run) and receipt.get("url") != youtube_api.BASE + "search":
+        raise ValueError("YouTube topic activation requires a search receipt.")
     matches = [i["canonical_id"] for i in items[:40] if anchor_hits(i, task)]
     observation = {
         "platform": run["platform"],
@@ -410,4 +415,3 @@ def observe_query(store, run, task, items, receipt):
                 json.dumps(observation, ensure_ascii=False),
             ),
         )
-        store.save(run)

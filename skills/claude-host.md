@@ -22,6 +22,9 @@ Check Node.js, UV, Claude CLI, FFmpeg, yt-dlp, Pillow, and the selected platform
 Successful setup removes obsolete managed runtimes and wheel copies. Report any `storage_cleanup.issues` without treating cleanup alone as an installation failure.
 
 Use `onboarding questions`, `onboarding status`, `profile show`, and `onboarding configure` as required by the engine.
+For YouTube or both platforms, follow [Configure YouTube access](broader-vids-setup/SKILL.md#configure-youtube-access) after platform selection.
+Use `--host claude` for the key and dashboard commands. Never request keys in chat.
+When you open the dashboard for key entry, immediately ask the `youtube_key` choice question. Use AskUserQuestion if available, or show all three choices in chat. Verify access after **I saved my key** and resume the pending setup step.
 Follow [Restore or set interests](broader-vids-setup/SKILL.md#restore-or-set-interests) for the user's preference choice.
 Open Bilibili sign-in only when needed. Wait for the user to report sign-in completion, then check access.
 
@@ -33,13 +36,17 @@ For a successful explicit setup request, return the full guide produced by `onbo
 
 ## Recommendations
 
+New YouTube rounds use YouTube Data API v3. For a missing or invalid key, repeat the YouTube access step.
+Report quota pauses with the saved checkpoint. Local request counts cannot show the remaining project quota.
+Keep evidence access failures separate from API problems. The managed engine checks for stable yt-dlp updates on startup. If the downloader falls back to a working release, mention its version and continue.
+
 Use the recommendation skill's engine workflow, evidence rules, saved profile, and feedback gate. Run one recommendation command with `--host claude`, the verified `--model` and `--effort`, and the requested platform options.
 
 For `feedback_required`, list each current dashboard video by title and URL, with its missing rating groups.
 Use `feedback.platforms[platform].videos` and `feedback.dimension_labels` from the report.
 The reminder covers only the current dashboard list for each requested platform. An empty list has no reminder.
 A new current list replaces the earlier list as the reminder target.
-Do not bypass incomplete feedback without the user's explicit choice. Do not reduce requested platform coverage. Report incomplete results as partial and keep candidate failure details accurate. If either platform pauses, report the original batch cause and end the request. Continue a paused run only when the user asks.
+Do not bypass incomplete feedback without the user's explicit choice. Do not reduce requested platform coverage. Report incomplete results as partial and keep candidate failure details accurate. If either platform pauses, report the original batch cause. For YouTube evidence access pauses, follow [Guided browser review](broader-vids/SKILL.md#guided-browser-review) in the same turn with `--host claude`. Use AskUserQuestion when available, or offer all choices in chat. For other pauses, end the request. Continue a paused run only when the user asks.
 
 Verify the dashboard URL before sharing it with the results.
 Follow [Present results and feedback](broader-vids/SKILL.md#present-results-and-feedback) with `--host claude` on dashboard commands.

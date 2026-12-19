@@ -1,9 +1,11 @@
 from contextlib import contextmanager
+from itertools import batched
 import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 import threading
 import time
 
+from broader_vids import youtube_api
 from broader_vids.evidence.browser import bilibili_browser, browser_cookie_jar
 from broader_vids.evidence.media import EvidencePending, MAX_VIDEO_RETRIES, public_error
 from broader_vids.time_budget import report_limit
@@ -13,6 +15,7 @@ from broader_vids.storage import Store
 from broader_vids.preferences import canonical_identity, platform_lock
 from broader_vids.recommendations.engagement import (
     MetadataUnavailable,
+    metadata_fresh,
     collect_snapshot,
 )
 from broader_vids.recommendations.originality import provenance
@@ -173,6 +176,42 @@ def metadata_session(store, http, authenticated=False):
             http.transport = previous_transport
 
 
+def fetch_youtube_batch(store, http, active, items, cached, eligible, save):
+    snapshots = {
+        key: entry
+        for key, entry in cached.items()
+        if isinstance(entry, dict)
+        and entry.get("source") == youtube_api.API
+        and {"title", "description", "duration_seconds", "creator_id"} <= entry.keys()
+        and entry.get("canonical_id") == key
+        and entry.get("identity_verified") is True
+        and metadata_fresh(entry, "youtube")
+    }
+    unavailable = active.setdefault("unavailable", [])
+    pending = dict.fromkeys(
+        item["video_id"]
+        for item in items
+        if item["canonical_id"] not in snapshots
+        and item["canonical_id"] not in unavailable
+        and eligible(item)
+    )
+    if pending:
+        client = youtube_api.Client(http)
+        for ids in batched(pending, 50):
+            found = client.videos(ids)
+            with store.db:
+                store.db.executemany(
+                    "INSERT OR REPLACE INTO engagement_snapshots VALUES(?,?)",
+                    ((key, json.dumps(value)) for key, value in found.items()),
+                )
+                unavailable.extend(
+                    "youtube:" + vid for vid in ids if "youtube:" + vid not in found
+                )
+                save()
+            snapshots.update(found)
+    return snapshots
+
+
 def refresh_metadata(store, identifier, *, use_browser=False, http_factory=PublicHttp):
     item = canonical_identity(identifier)
     if use_browser and item["platform"] != "bilibili":
@@ -184,6 +223,7 @@ def refresh_metadata(store, identifier, *, use_browser=False, http_factory=Publi
             item["platform"],
             {
                 "kind": "metadata",
+                **youtube_api.provider_settings(item["platform"]),
                 "identity": item,
                 "use_browser": use_browser,
                 "max_seconds": 60,
@@ -192,10 +232,19 @@ def refresh_metadata(store, identifier, *, use_browser=False, http_factory=Publi
             {"phase": "fetch"},
         )
         run = store.get(run_id)
-        http = http_factory(store, run, anonymous_session=True)
+        http = http_factory(store, run, anonymous_session=not youtube_api.official(run))
         try:
             with metadata_session(store, http, use_browser):
-                snapshot = collect_snapshot(http, item)
+                if youtube_api.official(run):
+                    snapshot = (
+                        youtube_api.Client(http)
+                        .videos([item["video_id"]])
+                        .get(item["canonical_id"])
+                    )
+                    if snapshot is None:
+                        raise MetadataUnavailable("The video is unavailable.")
+                else:
+                    snapshot = collect_snapshot(http, item)
                 if http.elapsed() >= run["settings"]["max_seconds"]:
                     raise BudgetExhausted(
                         "Metadata refresh exceeded its 60-second budget."
@@ -223,6 +272,11 @@ def refresh_metadata(store, identifier, *, use_browser=False, http_factory=Publi
             "run_id": run_id,
             "status": run["status"],
             "reason": run["reason"],
+            **(
+                {"youtube_api": youtube_api.usage(store, run_id)}
+                if youtube_api.official(run)
+                else {}
+            ),
             "snapshot": run["state"].get("snapshot"),
             "originality_evidence": provenance({"engagement": snapshot})
             if run["status"] == "completed"
@@ -233,7 +287,14 @@ def refresh_metadata(store, identifier, *, use_browser=False, http_factory=Publi
 def apply_snapshot(item, snapshot):
     item["engagement"] = {**item.get("engagement", {}), **snapshot}
     enrich(item, item["engagement"])
-    if item["platform"] == "youtube" and snapshot.get("duration_seconds") is not None:
+    if snapshot.get("source") == youtube_api.API:
+        item.update(
+            title=snapshot["title"],
+            description=snapshot["description"],
+            duration_seconds=snapshot["duration_seconds"],
+            published_label=snapshot.get("published_at"),
+        )
+    elif item["platform"] == "youtube" and snapshot.get("duration_seconds") is not None:
         item["duration_seconds"] = snapshot["duration_seconds"]
     elif item["platform"] == "bilibili":
         part = next(

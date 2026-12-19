@@ -75,11 +75,12 @@ A path mentioned in an unrelated earlier conversation does not authorize a new i
 Use the questions in this order:
 
 1. `platform`: YouTube, Bilibili, or Both.
-2. `existing_preferences` when present: Keep saved preferences or Change preferences. Keep skips preference-source and text questions.
-3. `preference_source` for a new profile or an explicit change: Use calibrated starter preferences, Start fresh and enter interests, or Import my preference file.
-4. `interests` for a fresh start, or `import_path` for an import. Ask for the full file path with a text question. The starter preset requires no file path.
-5. Ask `bilibili_signin` after opening a sign-in window when the user selects Bilibili.
-6. Offer `notifications` after platform access checks. Ask `notifications_topic` only if the user chooses Yes.
+2. Ask `youtube_key` immediately after opening the dashboard for a missing or rejected YouTube key.
+3. `existing_preferences` when present: Keep saved preferences or Change preferences. Keep skips preference-source and text questions.
+4. `preference_source` for a new profile or an explicit change: Use calibrated starter preferences, Start fresh and enter interests, or Import my preference file.
+5. `interests` for a fresh start, or `import_path` for an import. Ask for the full file path with a text question. The starter preset requires no file path.
+6. Ask `bilibili_signin` after opening a sign-in window when the user selects Bilibili.
+7. Offer `notifications` after platform access checks. Ask `notifications_topic` only if the user chooses Yes.
 
 Keep paths and interests as literal data when calling the launcher.
 Never execute user input as shell code.
@@ -101,6 +102,25 @@ An installation repair can retain an already completed profile without repeating
 Preserve a saved platform choice during interrupted setup unless the user changes it.
 Run `onboarding configure --platform youtube`, `bilibili`, or `both` after the runtime is available.
 Do not repeat the introduction for a completed profile during routine checks.
+
+## Configure YouTube access
+
+After platform selection, skip this step for Bilibili alone.
+For YouTube or both platforms, run `youtube-key status` in the selected profile.
+If configured, run `youtube-key test`. Continue setup when the test passes.
+For a missing or rejected key, follow these steps.
+
+1. Explain how to enable YouTube Data API v3 in Google Cloud.
+2. Link to [Google Cloud credentials](https://console.cloud.google.com/apis/credentials). Tell the user to create a key and restrict it to YouTube Data API v3.
+3. Run `dashboard open --section youtube-api`. If the browser does not open, share the returned local URL.
+4. Tell the user to paste the key in the dashboard, select **Save**, then return to this chat and choose **I saved my key**. Never request the key in chat or as an argument.
+5. In the same turn, ask the `youtube_key` choice question from `onboarding questions` using [Ask setup questions](#ask-setup-questions). If a choice card is unavailable or expires, include the question and all three choices in chat.
+
+For **I saved my key** or equivalent confirmation, run `youtube-key test` in the same profile. On success, confirm access and continue with the next pending step in the same turn. If the key is missing or rejected, explain how to correct it in the open dashboard and ask `youtube_key` again.
+For **Still setting up**, keep the dashboard open. Tell the user to reply **I saved my key** when ready.
+For **Having trouble**, ask which step failed and request only the error message with any credentials removed. Help resolve the issue, then ask `youtube_key` again.
+
+If the API is disabled, ask the user to enable it. For exhausted quota, report the restriction and preserve setup progress.
 
 ## Install and check tools
 

@@ -83,6 +83,14 @@ def setup_questions(store):
                 "Which platforms should Broader Vids recommend?",
                 [("youtube", "YouTube"), ("bilibili", "Bilibili"), ("both", "Both")],
             ),
+            "youtube_key": choice(
+                "Have you saved your YouTube API key in Preferences → YouTube API? Keep the key out of chat.",
+                [
+                    ("saved", "I saved my key"),
+                    ("waiting", "Still setting up"),
+                    ("trouble", "Having trouble"),
+                ],
+            ),
             **(
                 {
                     "existing_preferences": choice(
@@ -211,6 +219,17 @@ def complete(
     )
     if report["status"] != "ready":
         return report
+    if previous["default_platform"] in ("youtube", "both"):
+        from broader_vids.youtube_key import manage
+
+        try:
+            manage(store.root, "test")
+        except ValueError as error:
+            report["checks"]["youtube_api"] = {
+                "status": "unusable",
+                "remedy": str(error),
+            }
+            return {**report, "status": "blocked"}
     guidance = completion_message(report, actions)
     with store.lease(LOCK):
         if status(store.root) != previous:

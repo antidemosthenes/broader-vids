@@ -167,6 +167,10 @@ class ClaudePreflightTests(unittest.TestCase):
                     "warnings": {},
                 }
                 with (
+                    patch(
+                        "broader_vids.youtube_key.manage",
+                        return_value={"configured": True},
+                    ),
                     patch("broader_vids.preflight.resolve_worker_settings", settings),
                     patch(
                         "broader_vids.preflight.external_checks", return_value=checks

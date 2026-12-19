@@ -1,13 +1,16 @@
 from collections import Counter
+from contextlib import nullcontext
 import json
 
+from broader_vids import youtube_api
+from broader_vids.exploration.domains import normalized
 from broader_vids.evidence.media import EvidencePending
 from broader_vids.http import BudgetExhausted
 from broader_vids.preferences import screening_states
 from broader_vids.recommendations.collection_policy import (
     LANES,
     batch_allocations,
-    collection_lane,
+    lane_for_interests,
     default_collection_policy,
 )
 from broader_vids.recommendations.engagement import (
@@ -16,6 +19,7 @@ from broader_vids.recommendations.engagement import (
     rate_scores,
 )
 from broader_vids.recommendations.metadata import (
+    fetch_youtube_batch,
     metadata_session,
     SnapshotPool,
     apply_snapshot,
@@ -44,6 +48,7 @@ def collect_batches(
         raise ValueError(
             "This recommendation uses an unsupported screening policy; start a new round."
         )
+    api = youtube_api.official(run)
     policy = settings["collection_policy"]
     if policy != default_collection_policy():
         raise ValueError(
@@ -55,6 +60,7 @@ def collect_batches(
         SCREENING_RELEVANCE_POLICY <= ranking_policy < SHORTLIST_RELEVANCE_POLICY
     )
     use_executed_query = ranking_policy >= EXECUTED_QUERY_POLICY
+    interests = {normalized(value) for value in settings["profile"]["interests"]}
     targets = policy["targets"]
     pool = state.setdefault("candidate_pool", list(state["buffer"]))
     if early_relevance and use_executed_query:
@@ -76,7 +82,7 @@ def collect_batches(
 
     def deficits():
         counts = Counter(
-            collection_lane(item, settings["profile"]) for item in state["buffer"]
+            lane_for_interests(item, interests) for item in state["buffer"]
         )
         collection["counts"] = {lane: counts[lane] for lane in LANES}
         return {lane: max(0, targets[lane] - counts[lane]) for lane in LANES}
@@ -103,7 +109,7 @@ def collect_batches(
                 if not origins:
                     continue
                 item = {**item, "origins": origins}
-            values[collection_lane(item, settings["profile"])].append(item)
+            values[lane_for_interests(item, interests)].append(item)
         return values
 
     def use_smaller_pool(reason):
@@ -151,7 +157,9 @@ def collect_batches(
                 options.update(
                     cancelled=getattr(http, "cancelled", None),
                     request_gate=getattr(http, "request_gate", None),
-                    visitor_session=http if run["platform"] == "youtube" else None,
+                    visitor_session=http
+                    if run["platform"] == "youtube" and not api
+                    else None,
                 )
             if remaining() <= 0:
                 raise BudgetExhausted(
@@ -159,13 +167,12 @@ def collect_batches(
                 )
             if not refill(store, run, remaining, save, **options):
                 exhausted.add(lane)
-            elif len(queues()[lane]) <= before:
+            elif refill is not refill_candidates and len(queues()[lane]) <= before:
                 no_progress[lane] += 1
-                if no_progress[lane] >= 2 and refill is not refill_candidates:
+                if no_progress[lane] >= 2:
                     exhausted.add(lane)
             else:
                 no_progress[lane] = 0
-        available = queues()
         selected = []
         for lane in LANES:
             selected.extend(fair_buffer(available[lane], allocation[lane]))
@@ -195,17 +202,37 @@ def collect_batches(
         save()
         return active
 
-    def needs_snapshot(item):
-        if rejection_reason(
+    def local_rejection(item):
+        return rejection_reason(
             item,
             states,
             settings["profile"],
             state.get("creator_rules"),
             require_metrics=False,
-        ):
+        )
+
+    def needs_snapshot(item):
+        if local_rejection(item) is not None:
             return False
         snapshot = cached.get(item["canonical_id"])
         return not snapshot or not metadata_fresh(snapshot, run["platform"])
+
+    def snapshot_for(item):
+        key = item["canonical_id"]
+        if api:
+            if key not in cached:
+                raise MetadataUnavailable("Video unavailable from YouTube Data API.")
+            return cached[key]
+        snapshot = cached.pop(key, None)
+        if snapshot and metadata_fresh(snapshot, run["platform"]):
+            return snapshot
+        snapshot = snapshots.get(item, save)
+        with store.db:
+            store.db.execute(
+                "INSERT OR REPLACE INTO engagement_snapshots VALUES(?,?)",
+                (key, json.dumps(snapshot)),
+            )
+        return snapshot
 
     def release_batch(active):
         if active["index"] < len(active["items"]):
@@ -231,9 +258,7 @@ def collect_batches(
         admitted = []
         for lane in LANES:
             values = [
-                item
-                for item in eligible
-                if collection_lane(item, settings["profile"]) == lane
+                item for item in eligible if lane_for_interests(item, interests) == lane
             ]
             for item in values:
                 item["engagement_score"] = rates[item["canonical_id"]]
@@ -258,9 +283,7 @@ def collect_batches(
                 "eligible": len(eligible),
                 "admitted": len(admitted),
                 "admitted_by_lane": dict(
-                    Counter(
-                        collection_lane(item, settings["profile"]) for item in admitted
-                    )
+                    Counter(lane_for_interests(item, interests) for item in admitted)
                 ),
             }
         )
@@ -277,7 +300,11 @@ def collect_batches(
     try:
         with (
             metadata_session(store, http, authenticated),
-            SnapshotPool(store, http, remaining, snapshot_collector) as snapshots,
+            (
+                nullcontext()
+                if api
+                else SnapshotPool(store, http, remaining, snapshot_collector)
+            ) as snapshots,
         ):
             while any(deficits().values()):
                 if remaining() <= 0:
@@ -298,6 +325,26 @@ def collect_batches(
                         (json.dumps(ids),),
                     )
                 }
+                if api:
+                    rejections = {
+                        item["canonical_id"]: local_rejection(item)
+                        for item in remaining_items
+                    }
+                    cached = fetch_youtube_batch(
+                        store,
+                        http,
+                        active,
+                        remaining_items,
+                        cached,
+                        lambda item: rejections[item["canonical_id"]] is None,
+                        save,
+                    )
+                elif run["platform"] == "youtube":
+                    cached = {
+                        key: entry
+                        for key, entry in cached.items()
+                        if entry.get("source") != youtube_api.API
+                    }
                 prefetch = iter(remaining_items)
                 while active["index"] < len(active["items"]):
                     if remaining() <= 0:
@@ -307,51 +354,42 @@ def collect_batches(
                     item = dict(active["items"][active["index"]])
                     if shortlist_relevance and "origins" in item:
                         item["origins"] = list(item["origins"])
-                    snapshots.prefetch(prefetch, needs_snapshot)
-                    reason = rejection_reason(
-                        item,
-                        states,
-                        settings["profile"],
-                        state.get("creator_rules"),
-                        require_metrics=False,
+                    if not api:
+                        snapshots.prefetch(prefetch, needs_snapshot)
+                    reason = (
+                        rejections[item["canonical_id"]]
+                        if api
+                        else local_rejection(item)
                     )
                     if reason is None:
-                        snapshot = cached.pop(item["canonical_id"], None)
-                        if not snapshot or not metadata_fresh(
-                            snapshot, run["platform"]
-                        ):
-                            try:
-                                snapshot = snapshots.get(item, save)
-                            except MetadataUnavailable as error:
-                                reason = str(error)
-                                collection.setdefault("metadata_failures", {})[
-                                    item["canonical_id"]
-                                ] = {
-                                    "canonical_id": item["canonical_id"],
-                                    "platform": run["platform"],
-                                    "title": item["title"],
-                                    "url": item["url"],
-                                    "status": "skipped",
-                                    "stage": "metadata",
-                                    "reason": reason,
-                                    "download_attempts": 0,
-                                    "download_retries": 0,
-                                    "failed_download_attempts": 0,
-                                    "completed_download_attempts": 0,
-                                    "download_outcome": "not_attempted",
-                                    "metadata_attempts": error.attempts,
-                                    "metadata_retries": error.attempts - 1,
-                                    "candidate_retries": 0,
-                                    "stop_reason": "retry_exhausted",
-                                }
-                            else:
-                                with store.db:
-                                    store.db.execute(
-                                        "INSERT OR REPLACE INTO engagement_snapshots VALUES(?,?)",
-                                        (item["canonical_id"], json.dumps(snapshot)),
-                                    )
-                        if reason is None:
-                            apply_snapshot(item, snapshot or {})
+                        try:
+                            snapshot = snapshot_for(item)
+                        except MetadataUnavailable as error:
+                            reason = str(error)
+                            collection.setdefault("metadata_failures", {})[
+                                item["canonical_id"]
+                            ] = {
+                                "canonical_id": item["canonical_id"],
+                                "platform": run["platform"],
+                                "title": item["title"],
+                                "url": item["url"],
+                                "status": "skipped",
+                                "stage": "metadata",
+                                "reason": reason,
+                                "download_attempts": 0,
+                                "download_retries": 0,
+                                "failed_download_attempts": 0,
+                                "completed_download_attempts": 0,
+                                "download_outcome": "not_attempted",
+                                "metadata_attempts": error.attempts,
+                                "metadata_retries": error.attempts - 1,
+                                "candidate_retries": 0,
+                                "stop_reason": "unavailable"
+                                if api
+                                else "retry_exhausted",
+                            }
+                        else:
+                            apply_snapshot(item, snapshot)
                             reason = rejection_reason(
                                 item,
                                 states,
@@ -364,11 +402,13 @@ def collect_batches(
                         active["eligible"].append(item)
                     active["index"] += 1
                     state["pool_index"] += 1
-                    save()
+                    if not api:
+                        save()
                 finish_batch(active)
     except BudgetExhausted as error:
         if (
-            not shortlist_relevance
+            api
+            or not shortlist_relevance
             or error.resource != "http_requests"
             or remaining() <= 0
         ):

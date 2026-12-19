@@ -168,6 +168,9 @@ class MetadataSessionTests(unittest.TestCase):
     def test_search_session_reaches_watch_requests_and_recovery_tracks_current_video(
         self,
     ):
+        self.enterContext(
+            patch("broader_vids.youtube_api.provider_settings", return_value={})
+        )
         now, calls = [0.0], []
         videos = [video(1), video(2)]
         for item in videos:

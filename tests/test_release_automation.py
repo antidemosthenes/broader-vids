@@ -492,6 +492,27 @@ class ReleaseAutomationTests(unittest.TestCase):
         commands = [
             step.get("run", "") for step in workflow["jobs"]["quick-checks"]["steps"]
         ]
+        self.assertTrue(any("test_youtube_api.py" in command for command in commands))
+        self.assertTrue(
+            any("test_downloader_updates.py" in command for command in commands)
+        )
+        for file in ("ci.yml", "release.yml"):
+            workflow = yaml.safe_load(
+                (release_ci.ROOT / ".github/workflows" / file).read_text(
+                    encoding="utf-8"
+                )
+            )
+            for job in workflow["jobs"].values():
+                for step in job["steps"]:
+                    if "uses" in step:
+                        self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+            checks = [
+                step.get("run", "") for step in workflow["jobs"]["checks"]["steps"]
+            ]
+            self.assertLess(
+                checks.index("npm run check:web"),
+                checks.index("npm run release:prepare"),
+            )
         self.assertIn("npm test", commands)
         self.assertIn("npm run check:web", commands)
         self.assertNotIn("uv sync --locked --extra evidence", commands)

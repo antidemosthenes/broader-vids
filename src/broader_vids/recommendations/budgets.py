@@ -8,6 +8,7 @@ from broader_vids.storage import utc_now
 
 DEFAULT_METADATA_REQUESTS = 320
 MAX_METADATA_REQUESTS = 1000
+DISCOVERY_REQUEST_CAP = 60
 
 
 def assessment_call_limit(settings):
@@ -148,6 +149,27 @@ def increase_request_limit(store, identifier, limit):
                     "requests_used": used,
                 }
                 settings = {**target["settings"], "max_requests": limit}
+                source = target["state"].get("discovery_run")
+                if (
+                    source
+                    and target["state"]["phase"] == "discovery"
+                    and previous < DISCOVERY_REQUEST_CAP
+                ):
+                    leases.enter_context(store.lease(source))
+                    store.db.execute(
+                        """UPDATE runs SET settings=json_set(settings,'$.max_requests',?), updated_at=?
+                           WHERE id=? AND json_extract(settings,'$.kind')='discovery'
+                           AND json_extract(settings,'$.owner')=?
+                           AND json_extract(settings,'$.max_requests')=?
+                           AND json_extract(state,'$.phase')!='finished'""",
+                        (
+                            min(DISCOVERY_REQUEST_CAP, limit),
+                            utc_now(),
+                            source,
+                            target["id"],
+                            previous,
+                        ),
+                    )
                 store.db.execute(
                     "UPDATE runs SET settings=?,updated_at=? WHERE id=?",
                     (json.dumps(settings), utc_now(), target["id"]),

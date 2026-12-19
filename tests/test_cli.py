@@ -31,6 +31,9 @@ class CliTests(unittest.TestCase):
 
         for platform in ("youtube", "both"):
             with (
+                patch(
+                    "broader_vids.youtube_key.manage", return_value={"configured": True}
+                ),
                 self.subTest(platform=platform),
                 tempfile.TemporaryDirectory() as directory,
             ):

@@ -47,7 +47,12 @@ def default_collection_policy():
 
 
 def collection_lane(item, profile):
-    interests = {normalized(value) for value in profile["interests"]}
+    return lane_for_interests(
+        item, {normalized(value) for value in profile["interests"]}
+    )
+
+
+def lane_for_interests(item, interests):
     origins = item.get("origins", [])
     for origin in origins:
         if origin.get("new_topic") is True:

@@ -33,7 +33,7 @@ Run recommendations from the local chat.
 Invoke `node <absolute-plugin-root>/bin/broader-vids.cjs`.
 Use the setup skill when the runtime is missing or onboarding is incomplete.
 Setup installs the engine outside the plugin.
-Do not reinstall dependencies before a normal round.
+The managed engine checks for stable yt-dlp updates at recommendation startup. Leave dependency installation to the engine. If the startup report shows a downloader fallback, mention the retained version and continue.
 A source checkout instead uses UV with the selected extras.
 
 Use one external data directory for the user's profile.
@@ -158,7 +158,7 @@ Do not stop or ask to continue only because the report marks a candidate unavail
 Keep nonblocking candidate failures in the final summary instead of interrupting the recommendation request.
 If either platform pauses, the engine cancels unfinished work in the combined round.
 Report the batch's original stop cause, including its platform and stage.
-End the request after reporting the pause. Continue only when the user asks.
+For a YouTube evidence access pause, follow [Guided browser review](#guided-browser-review) in this turn. For other pauses, end the request after reporting the pause. Continue only when the user asks.
 Keep completed lists and saved progress. Do not continue the other platform independently.
 When a round pauses, present its provisional preview if the digest contains one.
 Identify the preview as an assessed subset rather than a published recommendation list.
@@ -185,15 +185,19 @@ Use `login bilibili --confirm` to request verification from that browser.
 Do not request pasted credentials or cookies.
 Stop on access challenges or unknown response schemas.
 Use the current pause reason and its `recovery` link. The `first_failure` link can refer to an earlier video.
-For a YouTube human check during screening, suggest waiting about a minute.
-For an evidence challenge, use the current recovery message and identify the blocked stage.
+New YouTube rounds use YouTube Data API v3 for discovery, refills and screening.
+For a missing or invalid key, follow [Configure YouTube access](../broader-vids-setup/SKILL.md#configure-youtube-access).
+Never request keys in chat. Skip this check for Bilibili alone.
+For a quota pause, report the saved round and local search and other request counts. Do not estimate remaining project quota.
+For a YouTube human check during legacy screening, suggest waiting about a minute.
+For an evidence challenge, use the current recovery message and identify the blocked stage. Follow [Guided browser review](#guided-browser-review) when available.
 Both platforms stop scheduling work. Submitted assessments can finish within their existing limits.
 The user can then say “continue” without opening a browser first.
-If the check repeats, suggest a longer wait and offer the current video link for manual review.
+If a human verification prompt repeats, suggest a longer wait. An HTTP 403 alone does not prove human verification.
 For other YouTube sign-in requests, show the link and ask the user to restore access before continuing.
 Broader Vids does not use the browser sign-in.
 Do not skip the challenged candidate, switch clients, or retry the challenge automatically.
-YouTube watch-page metadata uses one-second pacing. Pacing counts toward an explicit total allowance when one exists.
+YouTube API metadata uses sequential batches of up to 50 videos. Missing videos leave room for refills.
 Do not treat failed access as an empty result or a negative quality label.
 YouTube and Bilibili use the same policy: at most three retries after the initial attempt for recoverable candidate exceptions.
 This covers video metadata, downloads, and candidate processing.
@@ -223,6 +227,18 @@ Keep the download resolution limit at 720 pixels on the short edge.
 The exact Bilibili tag `视频翻译` excludes final selection while the engine uses its built-in rule.
 Treat source links and translation disclosures as evidence, not automatic proof of copying.
 Leave unsupported originality properties unknown.
+
+## Guided browser review
+
+Both hosts use this procedure. For a paused YouTube recommendation, read `recovery.browser_review`. For a paused combined round, require `stop_cause.platform` to be `youtube` and read `platforms.youtube.recovery.browser_review`. If missing, report the current pause and wait for instructions.
+
+1. Name the affected stage from `browser_review.stage`. Distinguish stream resolution, caption retrieval and video download from Data API screening. Share the current video as a clickable link using `browser_review.url`. Explain that browser sign-in stays in the browser and playback does not guarantee a successful retry.
+2. Offer **Open video**, **Resume without review**, and **Stay paused**. Use a blocking choice tool when available. For an asynchronous card, wait once for up to 60 seconds with an input-interruptible wait. If the host cannot wait or no answer arrives, ask the question with all choices in the final chat reply. Never interpret silence or a default choice as consent.
+3. For **Open video**, run `youtube-review RUN_ID -- VIDEO_ID` with the returned `browser_review.run_id` and `browser_review.video_id` in the same profile. If the checkpoint changed, refresh the report and stop using the old link. If the browser did not open, provide the returned link. Ask the user to check playback manually and return to chat. Immediately show the returned `question` and all `choices`, using the same choice tool or chat fallback.
+4. For **I can play the video — resume**, **Resume without review**, or an explicit request to continue, run `continue RUN_ID` once with the saved owner ID. For combined rounds this is the batch ID. An explicit request to continue applies only to the current pause. If a new pause occurs, use the latest report and ask again.
+5. For **Still checking** or **Stay paused**, preserve the checkpoint and explain that the user can say “continue” when ready. For **Having trouble**, ask what the player displayed without requesting credentials or cookies. Keep the round paused.
+
+Never automate playback, inspect the user's browser, or resume on browser launch alone.
 
 ## Coordinate parallel work
 

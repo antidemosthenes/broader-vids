@@ -1,4 +1,5 @@
 import hashlib
+import time
 
 from broader_vids.time_budget import (
     effective_limit,
@@ -188,6 +189,16 @@ def prepare_recommendation(store, args):
                 },
                 "elapsed_seconds": 0,
             }
+    from broader_vids.youtube_api import official
+
+    need_key = True
+    if resume and platform in ("youtube", "both"):
+        child = saved_children["youtube"] if platform == "both" else run
+        state = child["state"]
+        need_key = official(child) and (
+            state.get("phase") == "discovery"
+            or (state.get("phase") == "enrich" and "shortlist_relevance" not in state)
+        )
     report = preflight(
         store,
         platform,
@@ -195,11 +206,20 @@ def prepare_recommendation(store, args):
         effort=effort,
         asr=bool(asr),
         require_setup=not resume,
+        require_youtube_key=need_key,
         check_feedback=not resume,
         allow_missing_feedback=getattr(args, "allow_missing_feedback", False),
         max_seconds=report_limit({"max_seconds": limit}),
         **host_options(host),
     )
+    if report["status"] == "ready":
+        from broader_vids.evidence.updates import check_downloader
+
+        started = time.monotonic()
+        update = check_downloader(store.root, limit - report["elapsed_seconds"])
+        if update is not None:
+            report["downloader"] = update
+            report["elapsed_seconds"] += time.monotonic() - started
     if resume:
         charge_elapsed(store, run["id"], report["elapsed_seconds"])
         if report["status"] == "ready" and request_limit is not None:

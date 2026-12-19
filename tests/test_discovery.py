@@ -1,5 +1,7 @@
 from collections import Counter
 import hashlib
+from unittest.mock import patch
+from broader_vids import youtube_api
 import json
 import tempfile
 import unittest
@@ -89,7 +91,9 @@ class FixtureHttp:
             "url": url,
             "sha256": hashlib.sha256(str(value).encode()).hexdigest(),
             "bytes": len(str(value)),
-            "transport": "anonymous_http",
+            "transport": youtube_api.API
+            if youtube_api.official(self.run)
+            else "anonymous_http",
         }
         self.store.end_request(request_id, "ok", json.dumps(self.last_receipt))
         return value
@@ -125,8 +129,27 @@ class FixtureHttp:
         return self.record(url, {"contents": [video(offset + i) for i in range(16)]})
 
 
+class FixtureAPI:
+    def __init__(self, http):
+        self.http = http
+
+    def search(self, query, *args):
+        return youtube_page(self.http.post_json(youtube_api.BASE + "search", {}))
+
+    def playlists(self, tasks):
+        return {task["creator_id"]: task["creator_id"] for task in tasks}
+
+    def uploads(self, creator, playlist, cursor):
+        number = int(creator[2:])
+        data = {"contents": [video(10000 + number * 20 + i, number) for i in range(12)]}
+        return youtube_page(
+            self.http.record(youtube_api.BASE + "playlistItems", data), creator
+        )
+
+
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("broader_vids.youtube_api.Client", FixtureAPI))
         self.directory = tempfile.TemporaryDirectory()
         self.store = Store(self.directory.name)
 

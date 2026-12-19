@@ -18,16 +18,20 @@ jobs:
     if: github.event_name == 'push' && github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - run: uv sync --locked
       - name: Check caption processing without optional media dependencies
         run: uv run --no-sync python -m unittest discover -s tests -p test_caption_recovery.py -k CaptionRecoveryTests
+      - name: Test downloader updates and YouTube Data API with offline fixtures
+        run: uv run --no-sync python -m unittest tests/test_downloader_updates.py tests/test_youtube_api.py
       - run: npm ci --ignore-scripts
       - run: uv run --no-sync ruff check src tests scripts
       - run: uv run --no-sync ruff format --check src tests scripts
@@ -42,14 +46,16 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check runtime dependency files are tracked
         run: |
           git ls-files --error-unmatch python/core-requirements.txt python/evidence-requirements.txt python/asr-requirements.txt
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - run: uv sync --locked --extra evidence
@@ -72,6 +78,7 @@ jobs:
         run: uv run --no-sync scripts/test.py --jobs 3 --verbose
         timeout-minutes: 10
         env:
+          PYTHONUTF8: "1"
           BROADER_VIDS_TEST_BROWSER: chromium
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
@@ -80,6 +87,5 @@ jobs:
           CODEX_SESSION_ID: ""
       - run: npm test
       - run: npm run check:web
-      - run: uv build --wheel --out-dir python
-      - run: npm pack --ignore-scripts
-      - run: uv run --no-sync scripts/verify_package.py
+      - name: Build and verify release archives and the local marketplace
+        run: npm run release:prepare

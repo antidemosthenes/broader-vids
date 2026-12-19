@@ -339,16 +339,24 @@ Preparation allows up to five minutes after its worker slot becomes available.
 Assessment allows up to three minutes after its model slot becomes available.
 Queue waits count toward an explicit parent time allowance when one exists.
 They do not consume those separate stage allowances.
-Metadata workers use separate database connections, a shared cookie jar, and a shared request gate.
-YouTube uses the same anonymous session and request gate for discovery, metadata retrieval, and search refills.
-One worker processes YouTube watch requests in order. Each metadata worker reuses its HTTPS opener until collection ends.
-The engine counts discovery and metadata requests separately.
-Each continuation starts a new session. The engine does not save visitor cookies.
-Bilibili retains two concurrent metadata workers.
-Metadata request starts use a one-second interval.
+New YouTube rounds save the discovery and metadata provider as `youtube_data_v3`.
+Earlier checkpoints without these settings keep their original provider.
+A new round cannot reuse an incompatible discovery buffer.
+The client accepts only HTTPS requests to the four YouTube Data API endpoints on www.googleapis.com.
+It rejects redirects and limits each response to 4 MiB.
+The client sends the credential in the X-Goog-Api-Key header.
+Windows DPAPI protects the key for the current user with the resolved profile path as additional entropy.
+The dashboard validates a replacement through channels.list before it replaces the encrypted file.
+The status response contains only configuration state and the last four characters of a readable key.
+
+The discovery service uses search.list, channels.list and playlistItems.list.
+Each detailed query and its fallback count as one topic allocation.
+The request log counts both attempts.
+The collector verifies videos.list identities against each requested set and commits normalized results per batch.
+Screening resumes in candidate order after an interruption.
+Bilibili retains two concurrent metadata workers with separate database connections and a shared request gate.
+Bilibili metadata requests start at least one second apart.
 Pacing waits count toward an optional saved deadline.
-Access failures cancel queued retrieval before another YouTube collector starts.
-The gate preserves request pacing and prevents concurrent reservation of the last request slot.
 Platform locks prevent conflicting recommendation jobs.
 Separate startup reservations cover CLI readiness checks, round creation, execution, and reporting.
 YouTube and Bilibili requests reserve their platforms in the same order.
@@ -412,7 +420,7 @@ A profile lock serializes YouTube evidence metadata requests across preparation 
 The lock file stores a monotonic timestamp and, after a challenge, a random execution ID.
 The ID stops waiting workers from starting another extraction during the same execution.
 Downloads can overlap after metadata retrieval.
-Workers receive only selected anonymous YouTube visitor cookies from the current screening session.
+New YouTube rounds send no API credentials to evidence workers. Legacy rounds can supply selected anonymous visitor cookies.
 Completed results remain available. Continuation requires a new user request.
 Reports preserve the first failure separately from later cancellation messages.
 Preparation checkpoints record transfer progress for interrupted-byte accounting.

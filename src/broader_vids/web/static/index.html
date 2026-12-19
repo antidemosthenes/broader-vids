@@ -217,6 +217,104 @@
           </section>
           <section
             class="preference-panel"
+            id="youtube-api"
+            aria-labelledby="youtube-title"
+          >
+            <h2 id="youtube-title">
+              YouTube API <span id="youtube-connected" hidden>● Connected</span>
+            </h2>
+            <form
+              id="youtube-form"
+              class="notification-form"
+              autocomplete="off"
+            >
+              <label for="youtube-key" id="youtube-label"
+                >An API key is required for YouTube recommendations.</label
+              >
+              <div class="youtube-entry">
+                <input
+                  class="text-input"
+                  id="youtube-key"
+                  aria-label="YouTube API key"
+                  aria-describedby="youtube-label youtube-status"
+                  placeholder="Paste your API key"
+                  type="password"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  spellcheck="false"
+                  maxlength="256"
+                  required
+                />
+                <button
+                  class="button quiet"
+                  type="button"
+                  id="youtube-show"
+                  aria-controls="youtube-key"
+                  aria-describedby="youtube-title"
+                >
+                  Show
+                </button>
+              </div>
+              <div class="notification-actions">
+                <button
+                  class="button primary"
+                  type="submit"
+                  id="youtube-save"
+                  disabled
+                  aria-label="Save YouTube API key"
+                  aria-describedby="youtube-title"
+                >
+                  Save
+                </button>
+                <button class="button" type="button" id="youtube-test" hidden>
+                  Test
+                </button>
+                <button
+                  class="button quiet"
+                  type="button"
+                  id="youtube-clear"
+                  hidden
+                >
+                  Clear
+                </button>
+              </div>
+              <p
+                class="preference-status"
+                id="youtube-status"
+                role="status"
+              ></p>
+              <details>
+                <summary>How to obtain an API key</summary>
+                <p>
+                  Enable YouTube Data API v3 in your Google Cloud project. Open
+                  <a
+                    href="https://console.cloud.google.com/apis/credentials"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Google Cloud credentials ↗</a
+                  >. Create an API key and restrict it to YouTube Data API v3.
+                  Paste it here and select Save.
+                </p>
+              </details>
+            </form>
+            <dialog id="youtube-dialog" aria-labelledby="youtube-confirm-title">
+              <form method="dialog" class="stop-confirmation">
+                <h2 id="youtube-confirm-title">Clear the YouTube API key?</h2>
+                <p>
+                  This profile will need a new key for YouTube recommendations.
+                </p>
+                <div class="notification-actions">
+                  <button class="button" value="cancel" autofocus>
+                    Cancel
+                  </button>
+                  <button class="button danger" value="clear">Clear</button>
+                </div>
+              </form>
+            </dialog>
+          </section>
+          <section
+            class="preference-panel"
             aria-labelledby="notifications-title"
           >
             <h2 id="notifications-title">Notifications</h2>

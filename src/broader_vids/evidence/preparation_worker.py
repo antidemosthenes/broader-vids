@@ -251,6 +251,9 @@ def prepare_bounded(
 
 
 def main():
+    from broader_vids.evidence.updates import activate_downloader
+
+    activate_downloader()
     payload = sys.stdin.buffer.read(64 * 1024 + 1)
     if len(payload) > 64 * 1024:
         raise ValueError("Preparation input exceeds its size limit.")
