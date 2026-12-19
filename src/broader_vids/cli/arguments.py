@@ -19,8 +19,21 @@ def worker_arguments(command):
     )
 
 
+class CommandParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):
+        parsed, extras = super().parse_known_args(args, namespace)
+        if self.prog.endswith(" youtube-key") and extras:
+            self.error("Unexpected key arguments.")
+        return parsed, extras
+
+    def error(self, message):
+        if self.prog.endswith(" youtube-key"):
+            message = "Invalid arguments. Use --help for command options. Enter credentials only at a hidden prompt."
+        super().error(message)
+
+
 def parser():
-    result = argparse.ArgumentParser(
+    result = CommandParser(
         prog="broader-vids",
         description="Curated video recommendations, quality evidence and local feedback",
     )
@@ -36,6 +49,16 @@ def parser():
         help="External state directory; defaults to LOCALAPPDATA/broader-vids on Windows",
     )
     commands = result.add_subparsers(dest="command", required=True)
+    review = commands.add_parser(
+        "youtube-review",
+        help="Open the blocked YouTube video for a paused recommendation or batch",
+    )
+    review.add_argument("run_id")
+    review.add_argument("video_id")
+    key = commands.add_parser(
+        "youtube-key", help="Manage the YouTube Data API key for this profile"
+    )
+    key.add_argument("operation", choices=("status", "set", "test", "clear"))
     for name, help_text in (
         (
             "reset",
@@ -279,6 +302,7 @@ def parser():
     dashboard = commands.add_parser(
         "dashboard", help="Open, restart, inspect, or stop this profile's dashboard"
     )
+    dashboard.add_argument("--section", choices=("youtube-api",))
     dashboard.add_argument(
         "operation",
         choices=("open", "restart", "status", "stop"),

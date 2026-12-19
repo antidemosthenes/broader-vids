@@ -17,6 +17,14 @@ Finish active work before updating. Start a new conversation and run setup to pr
 Setup preserves the existing profile unless you explicitly request Reset or Clean.
 
 First-time setup introduces chat recommendations and the local dashboard.
+Choose YouTube, Bilibili, or both as your sources.
+For YouTube or both, setup tests the key for the selected profile.
+If necessary, setup opens [YouTube API preferences](REFERENCE.md#youtube-access).
+Paste the key in the dashboard and select **Save**.
+When **Connected** appears, return to the setup chat and select **I saved my key**.
+If the card has closed, type **I saved my key** in chat. Never send the key itself.
+Bilibili-only setup skips the key check.
+
 Choose the included starter preset, enter interests manually, or import preferences.
 The preset uses a sanitized copy of a read-only export in preference format 4, model 8, and feature 1.
 Setup does not change the source export. Selecting the starter preset does not require Reset.
@@ -24,7 +32,6 @@ An import asks for the full local JSON file path.
 For an existing profile, choose whether to keep or change its preferences.
 Keep preserves the saved preferences and sources. It skips source selection.
 Change lets you choose the starter preset, manual interests, or an import.
-Then choose YouTube, Bilibili, or both as your sources.
 Setup shows a choice card when the host can wait for your answer.
 Setup waits up to 60 seconds for a reply to an asynchronous card.
 If the card is unavailable or you miss it, answer the same question in chat.
@@ -208,20 +215,17 @@ The engine rejects known durations of 60 seconds or less before a detailed metad
 Bilibili listings with ambiguous duration require resolution of the selected part first.
 Duplicate videos do not increase the eligible count.
 When the candidate pool ends, collection tries saved search continuations within the remaining limits.
-Metadata workers retain server-issued cookies across requests within a collection attempt.
-YouTube search, creator lookup, metadata retrieval, and search refills share one anonymous session and one pacing timer.
-A continuation starts a new session and retains the saved request counts.
+YouTube uses English searches and receives up to 40 results per page.
+The engine resolves the selected channels together and reads their upload playlists.
+It uses saved page tokens for additional results.
+It retrieves metadata for up to 50 videos per request and reuses valid API snapshots for 24 hours.
+A missing video leaves a slot for another candidate.
+A quota failure pauses the saved round. Check the project quota before you continue.
 Bilibili discovery refills use a separate anonymous session. They do not receive authenticated metadata cookies.
-YouTube metadata uses one active watch-page request and spaces starts by at least one second.
 Bilibili permits two concurrent metadata requests and spaces starts by at least one second.
-Workers use separate database connections and a shared request gate.
 Pacing waits count toward an optional total time allowance.
-They do not change request limits or per-operation timeouts.
 Worker cookies do not appear in reports or model inputs.
-An incomplete YouTube player response can receive one retry through the same request path.
-Both attempts consume the existing time and request allowances.
-Identity mismatches and explicit sign-in or access denials pause the route without an automatic retry.
-For a human check during screening, wait about a minute.
+Identity mismatches pause retrieval.
 For a check during evidence retrieval, wait a few minutes.
 When you continue, the engine checks the affected video first.
 If the challenge repeats, wait longer before you continue.

@@ -31,6 +31,7 @@ from broader_vids.recommendations.collection_policy import (
 )
 from broader_vids.evidence.service import create_evidence, prepare_evidence
 from broader_vids.evidence.media import EvidencePending, public_error
+from broader_vids import youtube_api
 from broader_vids.http import AccessPaused, BudgetExhausted, PublicHttp
 from broader_vids import notifications
 from broader_vids.preferences import (
@@ -45,6 +46,7 @@ from broader_vids.storage import utc_now
 from broader_vids.policy import Policy
 from broader_vids.recommendations.budgets import (
     DEFAULT_METADATA_REQUESTS,
+    DISCOVERY_REQUEST_CAP,
     assessment_call_limit,
     collection_budget_message,
     model_call_count,
@@ -141,20 +143,24 @@ def create_recommendation(
         )
     if asr_model not in {None, "tiny", "base", "small"}:
         raise ValueError("Unsupported local ASR model.")
+    providers = youtube_api.provider_settings(platform)
     if discovery_run:
-        source = store.get(discovery_run)
+        source = store.discovery_context(discovery_run)
         if (
             source["platform"] != platform
             or source["settings"].get("kind") != "discovery"
         ):
             raise ValueError("Use a discovery run from the same platform.")
         _validate_discovery_policy(source)
+        if youtube_api.official(source) != bool(providers):
+            raise ValueError("Start new YouTube discovery with the current provider.")
         if source["settings"].get("worker_host", "codex") != host:
             raise ValueError(
                 "The discovery round uses another AI host. Start a new discovery round."
             )
     settings = {
         "kind": "recommendation",
+        **providers,
         **host_snapshot(host),
         "token_usage_version": 1,
         "creator_policy_version": 1,
@@ -189,6 +195,10 @@ def create_recommendation(
         "quality_threshold": 60,
         "weights": Policy().weights,
     }
+    if providers and discovery_run:
+        settings["discovery_request_offset"] = store.db.execute(
+            "SELECT coalesce(max(id), 0) FROM requests WHERE run_id=?", (discovery_run,)
+        ).fetchone()[0]
     reconcile_current_reviews(store)
     return store.create(
         platform,
@@ -441,19 +451,39 @@ def publish_recommendation(
     return store.get(identifier)
 
 
+def _candidate_pool(store, run, discovered, pending):
+    states = screening_states(store, run["platform"], discovered)
+    available = []
+    for key, item in discovered.items():
+        status = states.get(key, {})
+        if status.get("watched") or status.get("dismissed") or status.get("pending"):
+            continue
+        if not excluded_creator(item, run["state"].get("creator_rules")):
+            available.append(item)
+    if run["settings"].get("ranking_policy_version", 1) < SHORTLIST_RELEVANCE_POLICY:
+        return fair_buffer([*available, *pending], 1000)
+    available.extend(
+        merge_candidate_origins(item, discovered.get(item["canonical_id"], {}))
+        for item in pending
+    )
+    restore_search_intents(store, available, use_executed_query=True)
+    return fair_buffer(limit_creator_expansion(available), 1000)
+
+
 def enrich_buffer(store, run, http, remaining, save, runtime=None):
     _validate_current_round(run)
     from broader_vids.recommendations.collection import collect_eligible_buffer
 
-    collect_eligible_buffer(
-        store,
-        run,
-        http,
-        remaining,
-        save,
-        snapshot_collector=collect_snapshot,
-        runtime=runtime,
-    )
+    if "shortlist_relevance" not in run["state"]:
+        collect_eligible_buffer(
+            store,
+            run,
+            http,
+            remaining,
+            save,
+            snapshot_collector=collect_snapshot,
+            runtime=runtime,
+        )
     state, settings = run["state"], run["settings"]
     ranking_policy = settings.get("ranking_policy_version", 1)
     check_shortlist = ranking_policy >= SHORTLIST_RELEVANCE_POLICY
@@ -496,6 +526,9 @@ def enrich_buffer(store, run, http, remaining, save, runtime=None):
         state["rejections"] = {**state.get("screening_rejections", {}), **rejected}
         if check_shortlist:
             active = state["shortlist_relevance"] = {"eligible": ranked}
+            if youtube_api.official(run):
+                state.pop("candidate_pool", None)
+                state.pop("refill_tasks", None)
             save()
         else:
             state["shortlist"] = ranked
@@ -541,6 +574,7 @@ def execute_recommendation(
         )
     reconcile_current_reviews(store)
     with _publication_scope(store, identifier, initial["platform"]) as run:
+        del initial
         state, settings = run["state"], run["settings"]
         _validate_current_round(run)
         recover_elapsed(run)
@@ -651,7 +685,7 @@ def execute_recommendation(
                             "max_seconds": report_limit({"max_seconds": limit}),
                         },
                     },
-                    anonymous_session=True,
+                    anonymous_session=not youtube_api.official(run),
                 )
                 http.cancelled = runtime.cancelled if runtime else None
             if state["phase"] == "discovery":
@@ -672,7 +706,12 @@ def execute_recommendation(
                     state["discovery_run"] = create_discovery(
                         store,
                         run["platform"],
-                        max_requests=min(60, settings["max_requests"]),
+                        legacy_youtube=run["platform"] == "youtube"
+                        and not youtube_api.official(run),
+                        owner=run["id"],
+                        max_requests=min(
+                            DISCOVERY_REQUEST_CAP, settings["max_requests"]
+                        ),
                         max_seconds=min(600, seconds),
                         max_planning_calls=min(
                             2,
@@ -694,6 +733,8 @@ def execute_recommendation(
                     )
                     save()
                 source = store.get(state["discovery_run"])
+                if youtube_api.official(source) != youtube_api.official(run):
+                    raise ValueError("Incompatible discovery provider.")
                 state["planning_model_calls"] = max(
                     0,
                     len(source["state"].get("exploration", {}).get("attempts", []))
@@ -704,7 +745,7 @@ def execute_recommendation(
                         "Recommendation time budget exhausted during discovery."
                     )
                     discovery_options = {}
-                    if run["platform"] == "youtube":
+                    if run["platform"] == "youtube" and not youtube_api.official(run):
                         discovery_options["visitor_session"] = http
                     if runtime is not None:
                         runner = worker_runner(settings, cancelled=runtime.cancelled)
@@ -722,7 +763,7 @@ def execute_recommendation(
                                 )
 
                         discovery_options["model_runner"] = planning_runner
-                    execute_discovery(
+                    source = execute_discovery(
                         store,
                         source["id"],
                         max_seconds=seconds,
@@ -734,7 +775,6 @@ def execute_recommendation(
                         usage_owner=run["id"],
                         cancel_event=runtime.cancelled if runtime else None,
                     )
-                    source = store.get(source["id"])
                     state["planning_model_calls"] = max(
                         0,
                         len(source["state"].get("exploration", {}).get("attempts", []))
@@ -748,35 +788,10 @@ def execute_recommendation(
                             or "Continue the saved discovery round."
                         )
                     )
-                discovered = source["state"]["candidates"]
-                states = screening_states(store, run["platform"], discovered)
-                available = [
-                    i
-                    for i in discovered.values()
-                    if not states.get(i["canonical_id"], {}).get("watched")
-                    and not states.get(i["canonical_id"], {}).get("dismissed")
-                    and not states.get(i["canonical_id"], {}).get("pending")
-                    and not excluded_creator(i, state.get("creator_rules"))
-                ]
-                if (
-                    settings.get("ranking_policy_version", 1)
-                    >= SHORTLIST_RELEVANCE_POLICY
-                ):
-                    candidates = [
-                        *available,
-                        *(
-                            merge_candidate_origins(
-                                entry, discovered.get(entry["canonical_id"], {})
-                            )
-                            for entry in pending
-                        ),
-                    ]
-                    restore_search_intents(store, candidates, use_executed_query=True)
-                    state["candidate_pool"] = fair_buffer(
-                        limit_creator_expansion(candidates), 1000
-                    )
-                else:
-                    state["candidate_pool"] = fair_buffer([*available, *pending], 1000)
+                state["candidate_pool"] = _candidate_pool(
+                    store, run, source["state"]["candidates"], pending
+                )
+                del source, pending
                 state["pool_index"] = 0
                 state["buffer"] = []
                 state["screening_rejections"] = {}
@@ -796,7 +811,10 @@ def execute_recommendation(
                         remaining,
                         runtime,
                         quality_lookup=cached_quality,
-                        visitor_session=http if isinstance(http, PublicHttp) else None,
+                        visitor_session=http
+                        if isinstance(http, PublicHttp)
+                        and not youtube_api.official(run)
+                        else None,
                     )
                 cache = evidence_candidates(
                     store, run, state["shortlist"][state["assessment_index"] :]

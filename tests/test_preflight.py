@@ -46,6 +46,9 @@ class PreflightTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.store = Store(self.directory.name)
         self.addCleanup(self.store.close)
+        self.enterContext(
+            patch("broader_vids.youtube_key.manage", return_value={"configured": True})
+        )
         self.checks = patch(
             "broader_vids.preflight.external_checks", return_value=AVAILABLE
         )
@@ -162,6 +165,15 @@ class PreflightTests(unittest.TestCase):
             ["signed_in", "trouble", "waiting"],
         )
         self.assertEqual(questions["bilibili_trouble"]["input"], "text")
+        self.assertEqual(questions["youtube_key"]["input"], "choice")
+        self.assertEqual(
+            questions["youtube_key"]["options"],
+            [
+                {"value": "saved", "label": "I saved my key"},
+                {"value": "waiting", "label": "Still setting up"},
+                {"value": "trouble", "label": "Having trouble"},
+            ],
+        )
         self.assertEqual(self.store.db.total_changes, before)
         self.assertFalse((self.store.root / "onboarding.json").exists())
         self.assertEqual(self.store.list_runs(), [])
@@ -619,6 +631,46 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(report["platform"], "youtube")
         self.assertEqual(len(self.store.list_runs()), 1)
         self.assertFalse((self.store.root / f"{startup_lock('youtube')}.lock").exists())
+
+    def test_downloader_check_runs_once_per_ready_start_or_resume(self):
+        self.ready("both")
+        with patch(
+            "broader_vids.evidence.updates.check_downloader",
+            return_value={"status": "current"},
+        ) as check:
+            for platform in ("youtube", "bilibili", "both"):
+                args = parser().parse_args(
+                    ["recommend", platform, "--model", "fixture", "--effort", "low"]
+                )
+                result = prepare_recommendation(self.store, args)
+                self.assertEqual(result["downloader"]["status"], "current")
+            identifier = create_batch(
+                self.store, assessment_model="fixture", reasoning_effort="low"
+            )
+            args = parser().parse_args(["continue", identifier])
+            self.assertEqual(
+                prepare_recommendation(self.store, args)["downloader"]["status"],
+                "current",
+            )
+            self.assertEqual(check.call_count, 4)
+
+    def test_resume_requires_key_only_until_api_collection_finishes(self):
+        identifier = create_recommendation(
+            self.store, "youtube", assessment_model="fixture", reasoning_effort="low"
+        )
+        args = parser().parse_args(["continue", identifier])
+        with patch(
+            "broader_vids.youtube_key.manage", return_value={"configured": False}
+        ):
+            self.assertEqual(
+                prepare_recommendation(self.store, args)["status"], "blocked"
+            )
+            run = self.store.get(identifier)
+            run["state"].update(phase="enrich", shortlist_relevance={"eligible": []})
+            self.store.save(run)
+            self.assertEqual(
+                prepare_recommendation(self.store, args)["status"], "ready"
+            )
 
     def test_resume_uses_saved_settings_ignores_feedback_and_charges_once(self):
         self.video("youtube:0000000001A")

@@ -23,6 +23,11 @@ No host selection changes the saved scoring formulas.
 ## 1. Eligibility
 
 Eligibility checks operate separately from learned preferences.
+For YouTube, the engine matches API results by video ID before it checks duration, views and likes.
+An unavailable count remains unknown and fails the required metric check.
+The engine fills missing slots from the same lane.
+The 50-ID transport limit does not change the screening group or engagement baseline.
+The target is 71 familiar and 29 exploratory videos. The engine assesses up to 35 videos and selects up to 10.
 The engine requires a verified playable duration greater than sixty seconds and at most ninety minutes.
 The saved evidence quality must reach 60 points out of 100.
 For new assessments without a usable transcript, subtract ten points from quality after adding the duration prior, with a floor of zero.

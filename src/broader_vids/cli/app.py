@@ -121,6 +121,28 @@ def main(argv=None):
                 stderr=sys.stderr,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).returncode
+        if args.command == "youtube-key":
+            from broader_vids.youtube_key import manage
+
+            value = None
+            if args.operation == "set":
+                import getpass
+                import warnings
+
+                if not sys.stdin.isatty():
+                    raise ValueError(
+                        "Use an interactive terminal or Preferences → YouTube API."
+                    )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    try:
+                        value = getpass.getpass("YouTube API key: ")
+                    except getpass.GetPassWarning:
+                        raise ValueError(
+                            "A hidden credential prompt is unavailable."
+                        ) from None
+            emit(manage(data_root(args.data_dir), args.operation, value))
+            return 0
         if args.command == "dashboard":
             from broader_vids.web.runtime import dashboard
 
@@ -130,6 +152,7 @@ def main(argv=None):
                     args.operation,
                     port=args.port,
                     open_browser=not args.no_browser,
+                    **({"section": args.section} if args.section else {}),
                 )
             )
             return 0
@@ -209,6 +232,11 @@ def main(argv=None):
             if busy is not None:
                 emit(busy)
                 return 2
+            if args.command == "youtube-review":
+                from broader_vids.recommendations.retries import open_browser_review
+
+                emit(open_browser_review(store, args.run_id, args.video_id))
+                return 0
             if args.command == "usage":
                 from broader_vids.token_usage import report
 
@@ -509,6 +537,11 @@ def main(argv=None):
                                 "first_failure": r.get("first_failure"),
                                 "recovery": r.get("recovery"),
                                 "remaining_allowances": r["remaining_allowances"],
+                                **(
+                                    {"youtube_api": r["youtube_api"]}
+                                    if "youtube_api" in r
+                                    else {}
+                                ),
                                 "counts": r["counts"],
                                 "inspection_summary": r.get("inspection_summary"),
                                 "blacklist_sync": r.get("blacklist_sync", {}),
@@ -622,6 +655,11 @@ def main(argv=None):
                         "reason": report["reason"],
                         "counts": report["counts"],
                         "inspection_summary": report.get("inspection_summary"),
+                        **(
+                            {"youtube_api": report["youtube_api"]}
+                            if "youtube_api" in report
+                            else {}
+                        ),
                         "request_budget": report["request_budget"],
                         "remaining_allowances": report["remaining_allowances"],
                         "first_failure": report.get("first_failure"),
@@ -755,6 +793,11 @@ def main(argv=None):
                         if report["exploration"]
                         else None,
                         "shortlist_count": len(report["shortlist"]),
+                        **(
+                            {"youtube_api": report["youtube_api"]}
+                            if "youtube_api" in report
+                            else {}
+                        ),
                         "source_counts": report["source_counts"],
                         "checks": report["checks"],
                     }

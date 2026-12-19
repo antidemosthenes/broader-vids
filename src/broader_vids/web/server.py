@@ -519,6 +519,7 @@ def make_server(root, port=8765, *, control=None):
             if self.path not in {
                 "/api/action",
                 "/api/interests",
+                "/api/youtube-key",
                 "/api/notifications",
                 "/api/notifications/retry",
                 "/api/notifications/test",
@@ -559,6 +560,18 @@ def make_server(root, port=8765, *, control=None):
                         else "Action body must be 1–8,192 bytes."
                     )
                 value = json.loads(self.rfile.read(length))
+                if self.path == "/api/youtube-key":
+                    from broader_vids.youtube_key import manage
+
+                    if not isinstance(value, dict) or set(value) != (
+                        {"action", "key"}
+                        if value.get("action") == "set"
+                        else {"action"}
+                    ):
+                        raise ValueError("Invalid YouTube key operation.")
+                    return self.send(
+                        200, json.dumps(manage(root, value["action"], value.get("key")))
+                    )
                 if self.path == "/api/notifications":
                     from broader_vids.notifications import configure, settings
 

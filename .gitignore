@@ -1,6 +1,7 @@
 .venv/
 .cache/
 .localdata/
+**/access/youtube/api-key.dat
 __pycache__/
 *.py[cod]
 dist/

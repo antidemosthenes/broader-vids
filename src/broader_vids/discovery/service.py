@@ -2,6 +2,7 @@ from collections import Counter
 import html
 import json
 
+from broader_vids import youtube_api
 from broader_vids.discovery.sources import BilibiliDiscovery, YouTubeDiscovery
 from broader_vids.http import (
     AccessPaused,
@@ -12,6 +13,7 @@ from broader_vids.http import (
 from broader_vids.discovery.queries import anchor_hits, load_bank, query_plan
 from broader_vids.storage import utc_now
 from broader_vids.evidence.media import EvidencePending
+from broader_vids.exploration.coverage import transaction
 from broader_vids.exploration.planning import (
     POLICY_ID,
     new_plan,
@@ -48,6 +50,8 @@ def create_discovery(
     rotation_version=2,
     host="codex",
     previous_travel=None,
+    legacy_youtube=False,
+    owner=None,
 ):
     if platform not in {"youtube", "bilibili"}:
         raise ValueError("Unsupported discovery platform.")
@@ -84,6 +88,8 @@ def create_discovery(
     plan = [] if hierarchical else query_plan(bank, platform, round_number)
     settings = {
         "kind": "discovery",
+        **({"owner": owner} if owner else {}),
+        **({} if legacy_youtube else youtube_api.provider_settings(platform)),
         **host_snapshot(host),
         "assessment_model": assessment_model,
         "reasoning_effort": reasoning_effort,
@@ -161,6 +167,7 @@ def candidate_origin(item, context, rank):
 
 def merge_page(run, items, source, task, receipt, cursor=None):
     state = run["state"]
+    changed = {"candidates": {}, "creators": {}}
     origin_base = page_context(source, task, receipt)
     seed_search_query = task.get("query" if source == "search" else "seed_search_query")
     seed_context = {"seed_search_query": seed_search_query} if seed_search_query else {}
@@ -179,6 +186,7 @@ def merge_page(run, items, source, task, receipt, cursor=None):
                 "origins": [],
             }
         record = state["candidates"][identifier]
+        changed["candidates"][identifier] = record
         if origin not in record["origins"]:
             record["origins"].append(origin)
         creator = item.get("creator_id")
@@ -207,6 +215,7 @@ def merge_page(run, items, source, task, receipt, cursor=None):
                     },
                 },
             )
+            changed["creators"][creator] = entry
             if identifier not in entry["observed_videos"]:
                 entry["observed_videos"].append(identifier)
     state["pages"].append(
@@ -220,6 +229,7 @@ def merge_page(run, items, source, task, receipt, cursor=None):
             "observed_at": utc_now(),
         }
     )
+    return changed
 
 
 def make_shortlist(run):
@@ -332,13 +342,12 @@ def execute_discovery(
     usage_owner=None,
     visitor_session=None,
 ):
-    initial = store.get(run_id)
-    if initial["settings"].get("kind") != "discovery":
-        raise ValueError("This command requires a discovery run.")
-    _validate_discovery_policy(initial)
     with store.lease(run_id):
         run = store.get(run_id)
+        if run["settings"].get("kind") != "discovery":
+            raise ValueError("This command requires a discovery run.")
         _validate_discovery_policy(run)
+        settings = run["settings"]
         if run["status"] == "completed":
             return run
         if max_seconds is not None:
@@ -361,28 +370,39 @@ def execute_discovery(
                     ),
                 },
             }
+        api = youtube_api.official(run)
         http = http_factory(
             store,
             run,
-            anonymous_session=True,
+            anonymous_session=not api,
             **youtube_session_options(visitor_session, run["platform"]),
         )
         http.cancelled = cancel_event
-        provider = (
-            YouTubeDiscovery(http)
-            if run["platform"] == "youtube"
-            else BilibiliDiscovery(http)
-        )
         state = run["state"]
+
+        changes = {}
 
         def save(event=None):
             run["elapsed"] = http.elapsed()
-            state["shortlist"] = make_shortlist(run)
-            store.save(run, event)
+            if not api or run["status"] != "running":
+                state["shortlist"] = make_shortlist(run)
+            run["updated_at"] = store.save(run, event, registry=changes)
+            changes.clear()
+
+        def search(query):
+            if run["platform"] == "youtube" and not api:
+                return provider.search(query, state["client_version"])
+            return provider.search(query)
 
         run.update(status="running", reason="")
         try:
             http.check()
+            if api:
+                provider = youtube_api.Client(http)
+            elif run["platform"] == "youtube":
+                provider = YouTubeDiscovery(http)
+            else:
+                provider = BilibiliDiscovery(http)
             if "exploration" in state and not interests_match(
                 store, state["exploration"]["profile"]
             ):
@@ -401,20 +421,18 @@ def execute_discovery(
                     **({"model_runner": model_runner} if model_runner else {}),
                 )
             if state["phase"] == "bootstrap":
-                if run["platform"] == "youtube":
+                if run["platform"] == "youtube" and not api:
                     state["client_version"] = provider.bootstrap()
-                else:
+                elif run["platform"] == "bilibili":
                     items, cursor = provider.home()
-                    merge_page(run, items, "home", {}, http.last_receipt, cursor)
+                    changes = merge_page(
+                        run, items, "home", {}, http.last_receipt, cursor
+                    )
                 state["phase"] = "queries"
                 save(("discovery_bootstrap", {"platform": run["platform"]}))
             while state["index"] < len(state["plan"]):
                 task = state["plan"][state["index"]]
-                items, cursor = (
-                    provider.search(task["query"], state["client_version"])
-                    if run["platform"] == "youtube"
-                    else provider.search(task["query"])
-                )
+                items, cursor = search(task["query"])
                 if (
                     state.get("exploration", {}).get("policy_version", 1) >= 2
                     and task.get("fallback_query")
@@ -424,32 +442,45 @@ def execute_discovery(
                     task["initial_query"] = task["query"]
                     task["query"] = task["fallback_query"]
                     save()
-                    items, cursor = (
-                        provider.search(task["query"], state["client_version"])
-                        if run["platform"] == "youtube"
-                        else provider.search(task["query"])
-                    )
+                    items, cursor = search(task["query"])
+                if task.get("initial_query"):
                     task["query_simplified"] = True
-                merge_page(run, items, "search", task, http.last_receipt, cursor)
-                state["index"] += 1
-                observe_query(store, run, task, items, http.last_receipt)
-                save(
-                    (
-                        "discovery_page",
-                        {
-                            "source": "search",
-                            "family_id": task["family_id"],
-                            "returned": len(items),
-                        },
-                    )
+                changes = merge_page(
+                    run, items, "search", task, http.last_receipt, cursor
                 )
+                state["index"] += 1
+                with transaction(store):
+                    observe_query(store, run, task, items, http.last_receipt)
+                    save(
+                        (
+                            "discovery_page",
+                            {
+                                "source": "search",
+                                "family_id": task["family_id"],
+                                "returned": len(items),
+                            },
+                        )
+                    )
             if state["phase"] == "queries":
                 state["creator_tasks"] = _creator_tasks(run)
                 state["phase"] = "creators"
                 save()
+            if api and state["phase"] == "creators" and "uploads" not in state:
+                state["uploads"] = provider.playlists(state["creator_tasks"])
+                save()
             while state["creator_index"] < len(state["creator_tasks"]):
                 task = state["creator_tasks"][state["creator_index"]]
-                if run["platform"] == "youtube":
+                if api:
+                    playlist = state["uploads"].get(task["creator_id"])
+                    if not playlist:
+                        state["creator_index"] += 1
+                        continue
+                    items, cursor = provider.uploads(
+                        task["creator_id"], playlist, task["cursor"]
+                    )
+                    source = "creator_archive"
+                    cursor = youtube_api.next_cursor(task, cursor)
+                elif run["platform"] == "youtube":
                     items, cursor = provider.creator(
                         task["creator_id"], state["client_version"], task["cursor"]
                     )
@@ -459,10 +490,12 @@ def execute_discovery(
                         task["creator_id"], task["name"], task["page"]
                     )
                     source = "creator_search"
-                merge_page(run, items, source, task, http.last_receipt, cursor)
+                changes = merge_page(
+                    run, items, source, task, http.last_receipt, cursor
+                )
                 task.update(cursor=cursor, page=task["page"] + 1)
                 if (
-                    not items
+                    (not items and not api)
                     or not cursor
                     or task["page"] > run["settings"]["creator_pages"]
                 ):
@@ -478,7 +511,6 @@ def execute_discovery(
                     )
                 )
             state["phase"] = "finished"
-            state["shortlist"] = make_shortlist(run)
             checks = discovery_checks(store, run)
             run.update(
                 status="completed" if all(checks.values()) else "insufficient",
@@ -494,6 +526,7 @@ def execute_discovery(
                 reason=str(error) or "Interrupted; pending page is preserved.",
             )
         except Exception:
+            changes.clear()
             run["state"] = store.get(run_id)["state"]
             state = run["state"]
             run.update(
@@ -503,7 +536,8 @@ def execute_discovery(
             raise
         finally:
             save()
-        return store.get(run_id)
+        run["settings"] = settings
+        return run
 
 
 def discovery_checks(store, run):
@@ -517,6 +551,7 @@ def discovery_checks(store, run):
         except json.JSONDecodeError:
             continue
     verified = set()
+    api = youtube_api.official(run)
     sources, intents, families = set(), set(), set()
     for identifier, item in state["candidates"].items():
         for origin in item["origins"]:
@@ -525,7 +560,14 @@ def discovery_checks(store, run):
             if (
                 not logged
                 or logged != receipt
-                or receipt.get("transport") != "anonymous_http"
+                or receipt.get("transport")
+                != (youtube_api.API if api else "anonymous_http")
+                or (
+                    api
+                    and receipt.get("url")
+                    != youtube_api.BASE
+                    + ("search" if origin["source"] == "search" else "playlistItems")
+                )
             ):
                 continue
             verified.add(identifier)
@@ -599,6 +641,11 @@ def discovery_report(store, run_id):
         "planning_model_calls": len(state.get("exploration", {}).get("attempts", [])),
         "elapsed_seconds": run["elapsed"],
         "http_requests": store.request_count(run_id),
+        **(
+            {"youtube_api": youtube_api.usage(store, run_id)}
+            if youtube_api.official(run)
+            else {}
+        ),
         "candidate_count": len(state["candidates"]),
         "creator_count": len(state["creators"]),
         "source_counts": dict(source_counts),

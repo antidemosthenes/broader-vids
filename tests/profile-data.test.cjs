@@ -18,6 +18,7 @@ function fixture(task) {
     "wheels",
     "models",
     "access/bilibili/profile",
+    "access/youtube",
     "backups",
     "evidence",
     "recommendations",
@@ -30,6 +31,7 @@ function fixture(task) {
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, "fixture.txt"), name);
   }
+  fs.writeFileSync(path.join(root, "access/youtube/api-key.dat"), "ciphertext");
   fs.writeFileSync(
     path.join(root, "broader-vids.sqlite3"),
     "private preferences and histories",
@@ -63,6 +65,7 @@ test("reset preview is read-only and reset keeps tools and Bilibili sign-in", ()
       /confirm-path/,
     );
     assert.equal(apply(root, "reset", packageRoot, root).status, "completed");
+    assert.equal(fs.readFileSync(path.join(root, "access/youtube/api-key.dat"), "utf8"), "ciphertext");
     for (const name of [
       "broader-vids.sqlite3",
       "onboarding.json",
@@ -78,6 +81,7 @@ test("reset preview is read-only and reset keeps tools and Bilibili sign-in", ()
       "wheels",
       "models",
       "access/bilibili/profile",
+      "access/youtube",
     ])
       assert.ok(fs.existsSync(path.join(root, name, "fixture.txt")));
     assert.equal(apply(root, "reset", packageRoot, root).status, "completed");

@@ -36,6 +36,106 @@ class PreferenceCliTests(unittest.TestCase):
 
 @unittest.skipUnless(sync_playwright, "Playwright is not installed")
 class PreferenceDashboardTests(unittest.TestCase):
+    def test_youtube_deep_link_and_key_actions_preserve_interest_drafts(self):
+        from unittest.mock import patch
+        from broader_vids.http import AccessPaused
+
+        with (
+            dashboard_fixture() as (page, directory),
+            patch(
+                "broader_vids.youtube_key.dpapi",
+                side_effect=lambda data, entropy, encrypt: data[::-1],
+            ),
+            patch("broader_vids.youtube_api.test_key") as validate,
+        ):
+            page.goto(page.url + "#youtube-api")
+            page.reload()
+            field = page.get_by_label("YouTube API key", exact=True)
+            expect(field).to_be_focused()
+            expect(field).to_have_attribute("type", "password")
+            draft = page.locator("#interests-input")
+            draft.fill("Unsaved mathematics")
+            panel = page.get_by_role("region", name="YouTube API")
+            page.emulate_media(reduced_motion="reduce")
+
+            def check_alignment(saved):
+                toggle = panel.locator("#youtube-show").bounding_box()
+                action = panel.locator(
+                    "#youtube-clear" if saved else "#youtube-save"
+                ).bounding_box()
+                self.assertEqual(toggle["x"], action["x"])
+                self.assertEqual(toggle["width"], action["width"])
+                if saved:
+                    key = field.bounding_box()
+                    test = panel.locator("#youtube-test").bounding_box()
+                    self.assertEqual(key["x"] + key["width"], test["x"] + test["width"])
+                    self.assertEqual(test["y"], action["y"])
+
+            def check_toggle_layout():
+                def layout():
+                    return [
+                        (box["x"], box["width"])
+                        for box in (
+                            field.bounding_box(),
+                            panel.locator("#youtube-show").bounding_box(),
+                        )
+                    ]
+
+                before = layout()
+                for label in ("Show", "Hide", "Show"):
+                    panel.get_by_role("button", name=label, exact=True).click()
+                    self.assertEqual(layout(), before)
+
+            secret = "synthetic_example_key_ABCD"
+            expect(panel.locator("#youtube-save")).to_be_disabled()
+            field.fill(secret)
+            expect(panel.locator("#youtube-save")).to_be_enabled()
+            check_alignment(False)
+            check_toggle_layout()
+            expect(field).to_have_attribute("type", "text")
+            with page.expect_response("**/api/youtube-key") as response:
+                panel.get_by_role("button", name="Save YouTube API key").click()
+            self.assertNotIn(secret, response.value.text())
+            expect(panel.get_by_role("status")).to_contain_text("return to chat")
+            expect(panel.get_by_role("status")).to_contain_text("I saved my key")
+            expect(field).to_have_value("")
+            expect(panel.locator("#youtube-save")).to_be_disabled()
+            expect(field).to_have_attribute("type", "password")
+            expect(panel).to_contain_text("••••ABCD")
+            check_alignment(True)
+            page.set_viewport_size({"width": 375, "height": 720})
+            page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+            page.wait_for_selector("html[data-mobile]")
+            check_alignment(True)
+            self.assertTrue(panel.evaluate("node=>node.scrollWidth<=node.clientWidth"))
+            page.set_viewport_size({"width": 320, "height": 720})
+            page.evaluate("document.documentElement.style.fontSize='19px'")
+            check_alignment(True)
+            self.assertTrue(panel.evaluate("node=>node.scrollWidth<=node.clientWidth"))
+            page.evaluate("document.documentElement.style.fontSize=''")
+            validate.side_effect = AccessPaused("Key rejected")
+            field.fill(secret + "bad")
+            check_toggle_layout()
+            page.locator("#youtube-save").click()
+            expect(panel.get_by_role("status")).to_have_text("Key rejected")
+            expect(field).to_have_attribute("type", "password")
+            validate.side_effect = None
+            page.locator("#youtube-test").click()
+            expect(panel.get_by_role("status")).to_have_text("Saved key verified.")
+            expect(field).to_have_value(secret + "bad")
+            validate.assert_called_with(secret)
+            page.locator("#youtube-clear").click()
+            page.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+            expect(panel).to_contain_text("••••ABCD")
+            page.locator("#youtube-clear").click()
+            page.get_by_role("dialog").get_by_role(
+                "button", name="Clear", exact=True
+            ).click()
+            expect(panel.get_by_role("status")).to_have_text("API key cleared.")
+            check_alignment(False)
+            expect(draft).to_have_value("Unsaved mathematics")
+            self.assertFalse((Path(directory) / "access/youtube/api-key.dat").exists())
+
     def test_export_import_preserve_lists_and_unsaved_rating_drafts(self):
         with dashboard_fixture() as (page, directory):
             row = page.locator(".video-row").first

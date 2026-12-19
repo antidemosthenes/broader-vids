@@ -419,7 +419,9 @@ class RotationTests(unittest.TestCase):
 
     def test_weak_result_retries_the_same_concept_once_with_its_short_query(self):
         from unittest.mock import patch
-        from broader_vids.discovery.sources import YouTubeDiscovery
+        from test_discovery import FixtureAPI as YouTubeDiscovery
+
+        self.enterContext(patch("broader_vids.youtube_api.Client", YouTubeDiscovery))
 
         identifier = self.create()
         run = self.store.get(identifier)

@@ -319,6 +319,22 @@ class Store:
             result[key] = json.loads(result[key])
         return result
 
+    def discovery_context(self, run_id):
+        self.validate_id(run_id)
+        row = self.db.execute(
+            """SELECT platform, settings,
+                      json_remove(state, '$.candidates', '$.creators', '$.shortlist') AS state
+               FROM runs WHERE id=?""",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown run: {run_id}")
+        return {
+            "platform": row["platform"],
+            "settings": json.loads(row["settings"]),
+            "state": json.loads(row["state"]),
+        }
+
     @staticmethod
     def validate_id(run_id):
         if not isinstance(run_id, str) or re.fullmatch(r"[a-f0-9]{32}", run_id) is None:
@@ -354,15 +370,16 @@ class Store:
         ):
             yield self.get(row[0])
 
-    def save(self, run, event=None, additional=()):
+    def save(self, run, event=None, additional=(), *, registry=None):
+        updated_at = utc_now()
         with self.db:
             self.db.execute(
                 "UPDATE runs SET updated_at=?,status=?,reason=?,state=?,elapsed=? WHERE id=?",
                 (
-                    utc_now(),
+                    updated_at,
                     run["status"],
                     run["reason"],
-                    json.dumps(run["state"]),
+                    json.dumps(run["state"], ensure_ascii=False, separators=(",", ":")),
                     run["elapsed"],
                     run["id"],
                 ),
@@ -374,9 +391,10 @@ class Store:
                 )
             if run["settings"].get("kind") == "discovery":
                 now = utc_now()
+                records = run["state"] if registry is None else registry
                 for kind, values in (
-                    ("candidate", run["state"].get("candidates", {})),
-                    ("creator", run["state"].get("creators", {})),
+                    ("candidate", records.get("candidates", {})),
+                    ("creator", records.get("creators", {})),
                 ):
                     self.db.executemany(
                         """INSERT INTO discovery_registry VALUES (?,?,?,?,?,?)
@@ -393,6 +411,8 @@ class Store:
                             for key, value in values.items()
                         ),
                     )
+
+        return updated_at
 
     def events(self, run_id):
         return [

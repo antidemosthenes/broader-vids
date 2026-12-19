@@ -661,6 +661,16 @@ if ($("#preferences-page")) {
       });
       $("#preferences-open").disabled = false;
       if (state.view === "preferences") preferences.open();
+      function openKey() {
+        if (location.hash !== "#youtube-api") return;
+        navigate({ view: "preferences" });
+        requestAnimationFrame(() => {
+          $("#youtube-api").scrollIntoView({ block: "center" });
+          $("#youtube-key").focus({ preventScroll: true });
+        });
+      }
+      window.addEventListener("hashchange", openKey);
+      openKey();
     })
     .catch(() => {
       $("#preferences-open").disabled = false;

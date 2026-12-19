@@ -1,12 +1,98 @@
 import { get, request } from "./api.js";
 import { createNotifications } from "./notifications.js";
 
+function createYouTubeKey() {
+  const find = (id) => document.getElementById("youtube-" + id);
+  const form = find("form"),
+    input = find("key"),
+    dialog = find("dialog"),
+    status = find("status");
+  let busy = false;
+  function syncSave() {
+    find("save").disabled = busy || !input.value.trim();
+  }
+  function visibility(show) {
+    input.type = show ? "text" : "password";
+    find("show").textContent = show ? "Hide" : "Show";
+  }
+  function reset() {
+    input.value = "";
+    visibility(false);
+    syncSave();
+  }
+  async function update(action) {
+    if (busy) return;
+    busy = true;
+    const editing = action !== "status";
+    syncSave();
+    if (editing) {
+      visibility(false);
+      for (const control of form.elements) control.disabled = true;
+      status.textContent =
+        action === "clear" ? "Clearing…" : "Checking the key…";
+    }
+    try {
+      const result = await request(
+        "/api/youtube-key",
+        action === "set" ? { action, key: input.value } : { action },
+      );
+      const saved = result.configured;
+      find("connected").hidden = !saved;
+      find("label").textContent = saved
+        ? "API key ending in ••••" + result.ending
+        : "An API key is required for YouTube recommendations.";
+      input.placeholder = saved ? "New API key" : "Paste your API key";
+      find("test").hidden = !saved;
+      find("clear").hidden = !saved && !result.problem;
+      if (action === "set" || action === "clear") reset();
+      status.textContent =
+        result.problem ||
+        {
+          set: "API key saved. If you’re setting up Broader Vids, return to chat and choose or reply “I saved my key” to continue.",
+          test: "Saved key verified.",
+          clear: "API key cleared.",
+        }[action] ||
+        "";
+    } catch (error) {
+      status.textContent = error.message;
+      if (action === "test") find("connected").hidden = true;
+    } finally {
+      busy = false;
+      for (const control of form.elements) control.disabled = false;
+      syncSave();
+      if (
+        editing &&
+        document.activeElement === document.body &&
+        form.getClientRects().length
+      )
+        input.focus({ preventScroll: true });
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    update("set");
+  };
+  input.oninput = syncSave;
+  window.addEventListener("pagehide", reset);
+  find("show").onclick = () => visibility(input.type === "password");
+  find("test").onclick = () => update("test");
+  find("clear").onclick = () => {
+    dialog.returnValue = "";
+    dialog.showModal();
+  };
+  dialog.onclose = () => {
+    if (dialog.returnValue === "clear") update("clear");
+  };
+  return { open: () => update("status"), close: reset };
+}
+
 export function createPreferences({
   busy,
   changed,
   getProfile,
   notificationsChanged,
 }) {
+  const youtube = createYouTubeKey();
   const notifications = createNotifications(notificationsChanged);
   const find = (id) => document.getElementById(`preferences-${id}`);
   const input = document.getElementById("interests-input"),
@@ -229,6 +315,7 @@ export function createPreferences({
     open() {
       if (visible) return;
       visible = true;
+      youtube.open();
       notifications.refresh();
       if (!dirty) {
         const saved = getProfile?.();
@@ -239,6 +326,7 @@ export function createPreferences({
     close() {
       if (!visible) return;
       visible = false;
+      youtube.close();
       if (!active) resetTransfer();
     },
   };

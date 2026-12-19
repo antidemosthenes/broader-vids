@@ -181,6 +181,7 @@ def preflight(
     effort=None,
     asr=False,
     require_setup=True,
+    require_youtube_key=True,
     check_feedback=True,
     allow_missing_feedback=False,
     max_seconds=30,
@@ -269,6 +270,14 @@ def preflight(
             "status": "unverified",
             "remedy": "The readiness-check deadline expired. Retry when the profile is available.",
         }
+    if platform in ("youtube", "both") and require_youtube_key:
+        from broader_vids.youtube_key import manage, GUIDANCE
+
+        report["checks"]["youtube_api"] = (
+            {"status": "available"}
+            if manage(store.root, "status")["configured"]
+            else {"status": "missing", "remedy": GUIDANCE}
+        )
     if check_feedback:
         report["feedback"] = feedback_summary(store, platform)
     if any(check["status"] != "available" for check in report["checks"].values()):

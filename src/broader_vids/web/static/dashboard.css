@@ -1704,6 +1704,49 @@ main:has(> .preferences-page:not([hidden])) > .app-header {
 .preference-panel > p {
   font-size: var(--text-body);
 }
+#youtube-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+#youtube-connected {
+  font-size: var(--text-control);
+  letter-spacing: normal;
+}
+#youtube-form {
+  --key-gap: 8px;
+}
+.youtube-entry,
+#youtube-form .notification-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--key-gap);
+  align-items: center;
+}
+#youtube-key {
+  margin: 0;
+  min-height: max(44px, 2.75rem);
+}
+#youtube-form .button {
+  flex: 0 0 min(4.5rem, (100% - 2 * var(--key-gap)) / 3);
+  min-width: 0;
+  padding-inline: min(2%, var(--space-2));
+  min-block-size: max(44px, 2.75rem);
+}
+#youtube-form summary {
+  cursor: pointer;
+  color: var(--section-ink);
+  padding-block: 6px;
+  line-height: max(32px, 1.5em);
+}
+#youtube-form a {
+  color: var(--section-ink);
+}
+#youtube-dialog {
+  width: min(26rem, 95vw);
+}
 .notification-form {
   display: grid;
   gap: 10px;

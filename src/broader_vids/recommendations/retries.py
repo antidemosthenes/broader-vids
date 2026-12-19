@@ -1,4 +1,5 @@
-from broader_vids.evidence.media import MAX_VIDEO_RETRIES
+from broader_vids.evidence.media import MAX_VIDEO_RETRIES, content_status
+from broader_vids.identity import YOUTUBE_ID
 from broader_vids.evidence.failures import terminal_media_failure
 
 
@@ -72,9 +73,12 @@ def _record_challenge(state, key, failure):
     state["youtube_challenges"] = count
     state["youtube_blocked"] = {"video": key, "stage": failure["stage"]}
     message = "Check the video for access restrictions before continuing."
+    status = content_status(failure["reason"])
     if "not a bot" in failure["reason"].casefold():
         wait = "longer" if count > 1 else "a few minutes"
         message = f"Wait {wait} before continuing. Browser review is optional."
+    elif status == 403:
+        message = "YouTube denied access (HTTP 403). Check whether the video plays in your browser."
     state["recovery"] = {
         "action": "review_youtube_access",
         "url": "https://www.youtube.com/watch?v=" + key.split(":", 1)[-1],
@@ -82,3 +86,67 @@ def _record_challenge(state, key, failure):
         "challenges": count,
         "message": message + " Browser sign-in does not transfer to the worker.",
     }
+
+
+def browser_review(run):
+    state = run["state"]
+    recovery = state.get("recovery") or {}
+    blocked = state.get("youtube_blocked") or {}
+    stages = {
+        "metadata": "stream resolution",
+        "captions": "caption retrieval",
+        "download": "video download",
+    }
+    stage = blocked.get("stage")
+    key = blocked.get("video", "")
+    if (
+        run["platform"] != "youtube"
+        or run["settings"].get("kind") != "recommendation"
+        or run["status"] != "paused"
+        or state.get("phase") != "assess"
+        or recovery.get("action") != "review_youtube_access"
+        or stage not in stages
+        or recovery.get("stage") != "evidence_" + stage
+        or not isinstance(key, str)
+        or not key.startswith("youtube:")
+        or not YOUTUBE_ID.fullmatch(key[8:])
+    ):
+        return None
+    url = "https://www.youtube.com/watch?v=" + key[8:]
+    if recovery.get("url") != url:
+        return None
+    return {
+        "run_id": run["settings"].get("batch_id") or run["id"],
+        "video_id": key[8:],
+        "url": url,
+        "stage": stages[stage],
+        "question": "Can you play the video in your browser? Choose Resume to retry the saved round.",
+        "choices": [
+            "I can play the video — resume",
+            "Still checking",
+            "Having trouble",
+        ],
+    }
+
+
+def open_browser_review(store, identifier, video_id):
+    import webbrowser
+
+    run = store.get(identifier)
+    if run["settings"].get("kind") == "recommendation_batch":
+        if (
+            run["status"] != "paused"
+            or (run["state"].get("stop_cause") or {}).get("platform") != "youtube"
+        ):
+            raise ValueError("The combined round is not paused for YouTube access.")
+        run = store.get(run["state"]["children"]["youtube"])
+    review = browser_review(run)
+    if not review or review["run_id"] != identifier or review["video_id"] != video_id:
+        raise ValueError(
+            "No matching YouTube access pause. Check the current round report."
+        )
+    try:
+        opened = webbrowser.open(review["url"], new=2)
+    except (OSError, webbrowser.Error):
+        opened = False
+    return {**review, "browser_opened": opened}

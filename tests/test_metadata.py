@@ -469,6 +469,9 @@ class MetadataTests(unittest.TestCase):
         return PublicHttp(store, run, sleeper=lambda _: None, **options)
 
     def test_youtube_incomplete_metadata_retries_once_with_verified_receipts(self):
+        self.enterContext(
+            patch("broader_vids.youtube_api.provider_settings", return_value={})
+        )
         complete = {
             "videoDetails": {
                 "videoId": "0000000001A",
@@ -512,6 +515,9 @@ class MetadataTests(unittest.TestCase):
             )
 
     def test_youtube_metadata_denials_and_limits_preserve_previous_snapshot(self):
+        self.enterContext(
+            patch("broader_vids.youtube_api.provider_settings", return_value={})
+        )
         key = "youtube:0000000001A"
         previous = json.dumps({"previous": True})
         with self.store.db:

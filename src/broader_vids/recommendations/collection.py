@@ -1,3 +1,4 @@
+from broader_vids import youtube_api
 from broader_vids.http import BudgetExhausted, PublicHttp, youtube_session_options
 from broader_vids.recommendations.engagement import collect_snapshot
 from broader_vids.recommendations.screening import CURRENT_SCREENING_POLICY
@@ -33,22 +34,23 @@ def refill_candidates(
     source_id = state.get("discovery_run")
     if not source_id:
         return False
-    source = store.get(source_id)
-    plans = {
-        (task.get("family_id"), task["query"]): task
-        for task in source["state"].get("plan", [])
-    }
+    api = youtube_api.official(run)
     tasks = state.get("refill_tasks")
+    if tasks is None or not api:
+        source = store.discovery_context(source_id)
+        if api != youtube_api.official(source):
+            raise ValueError("Incompatible discovery provider.")
+        plans = {
+            (task.get("family_id"), task["query"]): task
+            for task in source["state"].get("plan", [])
+        }
     if tasks is None:
-        tasks, seen = [], set()
+        tasks, pages = [], {}
         for page in source["state"].get("pages", []):
-            if (
-                page.get("source") != "search"
-                or not page.get("query")
-                or page["query"] in seen
-            ):
-                continue
-            seen.add(page["query"])
+            query = page.get("query")
+            if page.get("source") == "search" and query and (api or query not in pages):
+                pages[query] = page
+        for page in pages.values():
             plan = plans.get((page.get("family_id"), page["query"]), {})
             if run["platform"] == "youtube" and not page.get("continuation"):
                 continue
@@ -79,7 +81,7 @@ def refill_candidates(
     )
     if task is None or len(state["candidate_pool"]) >= 4000:
         return False
-    if not task.get("anchors"):
+    if not api and not task.get("anchors"):
         task["anchors"] = plans.get((task.get("family_id"), task["query"]), {}).get(
             "anchors", []
         )
@@ -98,36 +100,39 @@ def refill_candidates(
                 ),
             },
         },
-        anonymous_session=True,
+        anonymous_session=not api,
         **session,
     )
     retrieval.cancelled = cancelled
-    provider = (
-        YouTubeDiscovery(retrieval)
-        if run["platform"] == "youtube"
-        else BilibiliDiscovery(retrieval)
-    )
-    with store.lease(source_id):
-        source = store.get(source_id)
-        if run["platform"] == "youtube":
-            items, cursor = provider.search(
-                task["query"], source["state"]["client_version"], task["cursor"]
-            )
-        else:
-            items, cursor = provider.search(task["query"], page=task["page"])
-        merge_page(source, items, "search", task, retrieval.last_receipt, cursor)
-        store.save(source)
-    fingerprint = hashlib.sha256(
-        "\n".join(sorted({item["canonical_id"] for item in items})).encode()
-    ).hexdigest()
-    signatures = task.setdefault("page_signatures", [])
-    repeated = fingerprint in signatures or (
-        run["platform"] == "youtube" and cursor == task.get("cursor")
-    )
-    signatures.append(fingerprint)
-    task.update(
-        cursor=cursor, page=task["page"] + 1, done=not items or not cursor or repeated
-    )
+    if api:
+        items, cursor = youtube_api.Client(retrieval).search(
+            task["query"], cursor=task["cursor"]
+        )
+        cursor = youtube_api.next_cursor(task, cursor)
+        done = not cursor
+    else:
+        with store.lease(source_id):
+            source = store.get(source_id)
+            if run["platform"] == "youtube":
+                items, cursor = YouTubeDiscovery(retrieval).search(
+                    task["query"], source["state"]["client_version"], task["cursor"]
+                )
+            else:
+                items, cursor = BilibiliDiscovery(retrieval).search(
+                    task["query"], page=task["page"]
+                )
+            merge_page(source, items, "search", task, retrieval.last_receipt, cursor)
+            store.save(source)
+        fingerprint = hashlib.sha256(
+            "\n".join(sorted({item["canonical_id"] for item in items})).encode()
+        ).hexdigest()
+        signatures = task.setdefault("page_signatures", [])
+        repeated = fingerprint in signatures or (
+            run["platform"] == "youtube" and cursor == task.get("cursor")
+        )
+        signatures.append(fingerprint)
+        done = not items or not cursor or repeated
+    task.update(cursor=cursor, page=task["page"] + 1, done=done)
     tasks.append(tasks.pop(tasks.index(task)))
     known = {item["canonical_id"]: item for item in state["candidate_pool"]}
     context = page_context("search", task, retrieval.last_receipt)
@@ -137,7 +142,11 @@ def refill_candidates(
         if record is None:
             if len(state["candidate_pool"]) >= 4000:
                 continue
-            base = source["state"]["candidates"].get(item["canonical_id"], item)
+            base = (
+                item
+                if api
+                else source["state"]["candidates"].get(item["canonical_id"], item)
+            )
             record = {
                 **base,
                 "first_seen": base.get("first_seen") or utc_now(),

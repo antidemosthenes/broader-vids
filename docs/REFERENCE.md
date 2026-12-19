@@ -4,6 +4,34 @@ Use the [README](../README.md) for the first installation.
 This reference explains commands, local development, distribution, and dependencies.
 Examples use PowerShell in the source folder unless stated otherwise.
 
+## YouTube access
+
+For YouTube or both platforms, enable YouTube Data API v3 in Google Cloud.
+Create a key on the [credentials page](https://console.cloud.google.com/apis/credentials).
+Restrict it to YouTube Data API v3.
+Run the first command to paste the key in Preferences. Select **Save**.
+
+```powershell
+broader-vids dashboard open --section youtube-api
+broader-vids youtube-key status
+broader-vids youtube-key test
+broader-vids youtube-key set
+broader-vids youtube-key clear
+```
+
+Use `status` for a local check. Use `test` to check access with Google.
+Use `set` in an interactive terminal. Enter the key only at the hidden prompt.
+A failed validation keeps the saved key. Use `clear` to remove the local copy.
+Windows protects `access/youtube/api-key.dat` for the current user and data directory.
+Reset retains this file. Clean removes it. Preference exports and recovery archives omit it.
+
+The `youtube_api` report counts local search requests separately from other requests, including retries.
+When you reuse a discovery round, the recommendation report omits requests made before that recommendation started.
+Check the [project quota](https://developers.google.com/youtube/v3/determine_quota_cost) in Google Cloud for actual availability.
+If Google rejects the key, check the restriction and API activation. Replace a revoked key.
+After a quota pause, wait until requests are available. Continue the saved round.
+Evidence downloads use separate access checks.
+
 ## Read command examples
 
 Start each source command with `uv run --no-sync broader-vids`.
@@ -1287,7 +1315,13 @@ The launcher checks the installed engine against the bundled wheel and the requi
 A missing, older, or mismatched build receipt requires one `setup --evidence` refresh.
 This also applies to a rebuilt package with the same version.
 The refresh preserves profile data and sign-in. `dashboard stop` remains available during repair.
-Normal commands do not reinstall dependencies.
+After readiness checks pass, each recommendation start or continuation checks PyPI for a newer stable yt-dlp release.
+This check runs once for a combined round and counts toward any time limit.
+The managed plugin uses UV to stage binary wheels in a separate runtime directory and checks both platform extractors before activation.
+The bundled setup requirements stay pinned. If the check or update fails, the worker keeps the last verified version.
+The startup report includes the downloader version and update status. If another update holds the lock, the check is deferred.
+Source checkouts and CI use the locked dependencies. Automatic updates do not change the source environment.
+A newer downloader cannot guarantee access. Guided browser review remains available for HTTP 403 responses.
 Setup verifies the virtual environment before it installs packages.
 On Windows, UV selects Python and invokes its standard `venv` module with executable copies and no pip seed.
 This avoids UV's custom Windows interpreter launcher.
@@ -1473,30 +1507,30 @@ An optional parent deadline includes queue waits and all work.
 Without an explicit total allowance, only individual operations have timeouts.
 Continuation preserves an explicit deadline and all cumulative request, media, and model allowances.
 
-YouTube metadata retrieval uses one active watch-page request and starts at least one second apart.
+YouTube uses sequential batches of up to 50 IDs without watch-page pacing.
+Temporary network and server failures permit one initial request and up to three retries.
+The client respects Retry-After and pauses for long waits.
+A missing video leaves its slot open. A mismatched ID pauses the round.
 Bilibili metadata retrieval uses at most two concurrent requests and starts at least one second apart.
-Both platforms retry temporary metadata failures: HTTP 408, 500, 502, 503, or 504, timeouts, connection resets, and incomplete responses.
-These failures and Bilibili API code `-404` share one initial attempt and up to three retries per candidate.
-YouTube's identity-repair retry uses the same allowance. It does not start a separate retry cycle.
-Retries use the same session, pacing, and request allowance.
-Recorded failures remain counted when a paused round continues. A new round has its own count.
-A successful retry returns normal metadata without a score deduction.
-After retry exhaustion, collection skips and reports that candidate, then fills its lane from other candidates.
-Saved eligible candidates and unfinished batches remain available on continuation.
-This result does not prove permanent deletion and does not assign a quality score or preference rating.
-Login errors, rate limits, access challenges, malformed metadata, and mismatched video identities still pause collection.
-The engine does not retry HTTP 401, 403, 412, or 429 automatically.
-Workers retain server-issued session cookies in memory.
-Pacing waits count toward an optional saved time allowance.
+Temporary Bilibili failures and API code `-404` share one initial attempt and up to three retries per candidate.
+Bilibili skips an exhausted candidate and fills its lane from other candidates.
+Recorded requests count toward the saved allowance after continuation.
 The [yt-dlp request-rate guidance](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#common-youtube-errors) recommends longer waits between downloads when rate limits occur.
 YouTube can still require sign-in or verification.
 Such a response pauses the platform without an automatic retry or a negative video rating.
-For a human check during screening, wait about a minute.
+For a human check during legacy screening, wait about a minute.
 For evidence retrieval, the engine starts YouTube metadata requests at least five seconds apart.
 After a challenge, wait a few minutes. Wait longer if the challenge repeats.
 On continuation, the engine checks the affected video first.
 It uses ten-second spacing for the rest of that round.
-Then ask to continue the saved round. You can do this without opening the video.
+For an evidence access pause, choose **Open video** in chat to review the affected video in your default browser.
+The equivalent terminal command is `broader-vids youtube-review RUN_ID -- VIDEO_ID`.
+Use the combined round ID for a batch and the current 11-character YouTube video ID.
+The command checks the saved pause and opens the watch page. It leaves the round paused.
+Return to chat and choose **I can play the video — resume**, **Still checking**, or **Having trouble**.
+You can also choose **Resume without review** or **Stay paused**.
+In a terminal, use `broader-vids continue RUN_ID` when ready.
+Browser playback does not guarantee a successful retry.
 If the message returns, check the video in your browser for a verification prompt.
 For other sign-in requests, restore access before you continue.
 Broader Vids does not import your browser sign-in.

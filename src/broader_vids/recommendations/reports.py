@@ -8,6 +8,7 @@ from broader_vids.evidence.service import atomic_json
 from broader_vids.preferences import pending_count
 from broader_vids.creators import policy_summary
 from broader_vids.recommendations.timing import live_elapsed
+from broader_vids.recommendations.retries import browser_review
 from broader_vids.recommendations.budgets import model_call_count, request_budget
 
 
@@ -207,6 +208,8 @@ def _duration_counts(items):
 
 
 def recommendation_report(store, identifier):
+    from broader_vids import youtube_api
+
     run = store.get(identifier)
     if run["settings"].get("kind") != "recommendation":
         raise ValueError("Not a recommendation run.")
@@ -231,6 +234,7 @@ def recommendation_report(store, identifier):
     reserved_bytes = sum(work.get("bytes", 0) for work in reservations)
     elapsed = live_elapsed(run)
     time_limit = report_limit(settings)
+    review = browser_review(run)
     return {
         "run_id": identifier,
         "platform": run["platform"],
@@ -238,6 +242,18 @@ def recommendation_report(store, identifier):
         "reason": run["reason"],
         "settings": {**settings, "max_seconds": time_limit},
         "request_budget": requests,
+        **(
+            {
+                "youtube_api": youtube_api.usage(
+                    store,
+                    identifier,
+                    state.get("discovery_run"),
+                    after=settings.get("discovery_request_offset", 0),
+                )
+            }
+            if youtube_api.official(run)
+            else {}
+        ),
         "remaining_allowances": {
             "requests": requests["remaining"],
             "model_calls": max(
@@ -253,6 +269,11 @@ def recommendation_report(store, identifier):
         "candidate_failures": candidate_failures(store, run),
         "elapsed_seconds": elapsed,
         **state,
+        **(
+            {"recovery": {**state["recovery"], "browser_review": review}}
+            if review
+            else {}
+        ),
         "planning_model_calls": planning_calls,
         "creator_rules": policy_summary(state.get("creator_rules", {})),
         "blacklist_sync": {
@@ -350,6 +371,16 @@ def save_recommendation_report(store, report):
     elif report["status"] != "completed":
         lines.extend([f"Work remains: {html.escape(report['reason'])}", ""])
     if report["status"] not in {"completed", "partial"}:
+        review = (report.get("recovery") or {}).get("browser_review")
+        if review:
+            lines.extend(
+                [
+                    f"YouTube paused during {review['stage']}. [Check playback in your browser]({review['url']}).",
+                    "",
+                    "Return to chat and choose **I can play the video — resume**, **Still checking**, or **Having trouble**. Browser sign-in stays in your browser.",
+                    "",
+                ]
+            )
         left = report["remaining_allowances"]
         time_left = (
             "No overall time limit."

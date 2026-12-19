@@ -18,6 +18,8 @@ def main(archive_path):
     with tarfile.open(archive_path) as archive:
         names = archive.getnames()
         private = {
+            "access",
+            "api-key.dat",
             ".localdata",
             ".cache",
             ".venv",

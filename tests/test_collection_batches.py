@@ -46,6 +46,9 @@ def item(index, lane, likes=100, platform="youtube"):
 
 class CollectionBatchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(
+            patch("broader_vids.youtube_api.provider_settings", return_value={})
+        )
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.store = Store(self.directory.name)

@@ -26,7 +26,7 @@ from broader_vids.recommendations.service import (
     execute_recommendation,
 )
 from broader_vids.storage import Store
-from test_discovery import FixtureHttp
+from test_discovery import FixtureHttp, FixtureAPI
 
 
 def proposal(label, parents=None):
@@ -42,6 +42,7 @@ def proposal(label, parents=None):
 
 class ExplorationTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("broader_vids.youtube_api.Client", FixtureAPI))
         self.directory = tempfile.TemporaryDirectory()
         self.store = Store(self.directory.name)
         self.profile = set_profile(self.store, ["math", "physics", "music"])
@@ -80,8 +81,18 @@ class ExplorationTests(unittest.TestCase):
             assessment_model="fixture-model",
             reasoning_effort="low",
         )
-        run = execute_discovery(
-            self.store, identifier, FixtureHttp, model_runner=self.model
+        with patch.object(self.store, "save", wraps=self.store.save) as checkpoint:
+            run = execute_discovery(
+                self.store, identifier, FixtureHttp, model_runner=self.model
+            )
+        for call in checkpoint.call_args_list:
+            if call.args[0]["id"] == identifier:
+                self.assertIsNotNone(call.kwargs.get("registry"))
+        self.assertEqual(
+            self.store.db.execute("SELECT COUNT(*) FROM discovery_registry").fetchone()[
+                0
+            ],
+            len(run["state"]["candidates"]) + len(run["state"]["creators"]),
         )
         state = run["state"]["exploration"]
         self.assertTrue(state["ready"])
@@ -105,6 +116,38 @@ class ExplorationTests(unittest.TestCase):
             discovery_report(self.store, identifier)["planning_model_calls"], 2
         )
         execute_discovery(self.store, identifier, FixtureHttp, model_runner=self.model)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_increasing_small_request_cap_resumes_owned_discovery(self):
+        from broader_vids.recommendations.budgets import increase_request_limit
+
+        identifier = create_recommendation(
+            self.store,
+            "youtube",
+            max_requests=1,
+            assessment_model="fixture-model",
+            reasoning_effort="low",
+        )
+
+        def discovery(store, source_id, **options):
+            return execute_discovery(
+                store, source_id, FixtureHttp, model_runner=self.model, **options
+            )
+
+        with patch(
+            "broader_vids.recommendations.service.execute_discovery",
+            side_effect=discovery,
+        ):
+            paused = execute_recommendation(self.store, identifier)
+        source = paused["state"]["discovery_run"]
+        self.assertEqual(self.store.get(source)["state"]["index"], 1)
+        with self.store.lease(source), self.assertRaisesRegex(ValueError, "locked"):
+            increase_request_limit(self.store, identifier, 320)
+        self.assertEqual(self.store.get(identifier)["settings"]["max_requests"], 1)
+        increase_request_limit(self.store, identifier, 320)
+        resumed = discovery(self.store, source)
+        self.assertEqual(resumed["settings"]["max_requests"], 60)
+        self.assertEqual(resumed["state"]["phase"], "finished")
         self.assertEqual(len(self.calls), 2)
 
     def test_continuation_keeps_selected_topics_plan_and_attempt_allowance(self):
