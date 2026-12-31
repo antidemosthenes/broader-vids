@@ -1,12 +1,21 @@
-# Scoring, calibration, and mathematics
+# Scoring rules
 
-Broader Vids learns conditional preferences from explicit feedback.
-It does not estimate an objective quality score for every video.
-Its conclusions apply to the retrieved videos and feature contexts that receive feedback.
+| Question | Current rule | Implementation |
+| --- | --- | --- |
+| [Can the video enter the pool?](#eligibility) | Check raw counts, duration and exclusions. | `recommendations/screening.py` |
+| [Which videos need inspection?](#community-response-and-screening) | Balance query coverage and screening priority. | `engagement.py`, `personalization.py`, `ranking.py` |
+| [Does the evidence support a score?](#initial-quality-and-interest) | Require at least 60 quality points. | `evidence/scoring.py`, `recommendations/quality.py` |
+| [What determines the score?](#full-ranking) | Combine five components. Apply [deductions](#score-deductions) once. | `recommendations/ranking.py` |
+| [Does a course qualify?](#course-series) | Count only verified parts or matching episodes. | `series.py`, `collection_series.py`, `learning/alignment.py` |
+| [Why can a lower score appear first?](#selection-order) | Apply destination preference and overlap cost. | `recommendations/diversity.py` |
+| [What does a rating change?](#structured-feedback) | Update one dimension at its saved scope. | `learning/feedback.py`, `learning/scoped.py` |
+| [How reliable are predictions?](#calibration-and-evaluation) | Compare predictions with independent ratings. | `learning/calibration.py`, `learning/evaluation.py` |
+| [What transfers?](#transfer-of-learned-parameters) | Transfer learned parameters and uncertainty. | `learning/transfer.py` |
 
-Claude Code uses the same scoring formulas and thresholds as Codex.
-The selected provider and model can change generated assessments.
-No host selection changes the saved scoring formulas.
+Paths start at `src/broader_vids/`. Unqualified filenames refer to `recommendations/`.
+Both hosts use these formulas. Different models can produce different assessments.
+Predictions apply to videos and contexts with feedback. They do not measure universal quality.
+
 ## Terms
 
 | Term | Meaning |
@@ -19,20 +28,42 @@ No host selection changes the saved scoring formulas.
 | Calibration | Comparison between predicted responses and observed responses |
 | Provenance | Information about a video's source and the uploader's contribution |
 | Ordinal response | An ordered category such as Low, Medium, or High |
+| BV ID | Bilibili identifier for one upload, which can have multiple parts |
+| CID | Bilibili identifier for the video content of a part |
+| MAP | Maximum a posteriori estimate of the model parameters |
 
-## 1. Eligibility
+## Eligibility
 
-Eligibility checks operate separately from learned preferences.
-For YouTube, the engine matches API results by video ID before it checks duration, views and likes.
-An unavailable count remains unknown and fails the required metric check.
-The engine fills missing slots from the same lane.
-The 50-ID transport limit does not change the screening group or engagement baseline.
-The target is 71 familiar and 29 exploratory videos. The engine assesses up to 35 videos and selects up to 10.
-The engine requires a verified playable duration greater than sixty seconds and at most ninety minutes.
-The saved evidence quality must reach 60 points out of 100.
-For new assessments without a usable transcript, subtract ten points from quality after adding the duration prior, with a floor of zero.
-The same deduction applies to the learned quality component during ranking.
-New rounds use ranking policy 11. For playable duration $t$ in seconds, the short-video deduction is
+| Check | YouTube | Bilibili |
+| --- | --- | --- |
+| Verified playback | Over 60 seconds through 90 minutes | Same range for the selected part |
+| Minimum views and likes | 100 views and 3 likes | 100 views and 3 likes |
+| Minimum like rate | 1% | 1% |
+| Minimum coin and favorite rates | None | 0.1% coins and 0.2% favorites |
+| Exclusions | Watched, dismissed, excluded creator or exact tag | Same checks. Default exclusion includes `视频翻译`. |
+| Final selection | Known evidence quality ≥ 60/100 | Same threshold |
+
+- Check raw counts before smoothing. Reject missing required metrics. Learned preferences cannot override eligibility.
+- Match YouTube results by ID. A request with 50 IDs does not define a screening group or baseline.
+- Check creator IDs against the round's saved exclusions. Unknown IDs stay eligible. Exclusions add no negative ratings.
+- An access failure leaves quality unknown. A missing score excludes the candidate.
+- Use evidence quality before final deductions. No minimum final score applies.
+
+## Score deductions
+
+| Rule | Condition | Points | Where it applies |
+| --- | --- | ---: | --- |
+| Missing transcript | No usable captions or transcription | 10 | Evidence quality after the duration benefit. Apply the same adjustment to learned quality. |
+| Short video | Playback below 12 minutes | Up to 30 | Inspection priority uses metadata duration. Final scoring uses verified playback. |
+| Portrait video | Verified playback height exceeds width | 5 | Final score. Square, landscape and unknown dimensions cost zero. |
+| [Course series](#course-series) | Verified long Bilibili series and a recorded lesson | 25 | Final score, once per video. |
+
+Quality and final scores have a floor of zero. The dashboard already includes the applicable deductions.
+Frame resizing does not change playback orientation.
+
+### Short video
+
+Use fractional seconds for $t$. Round the result to four decimal places.
 
 $$
 P_{\mathrm{short}}(t)=30\max\left(0,\min\left(1,\frac{720-t}{660}\right)\right).
@@ -42,57 +73,86 @@ $$
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Points | 27.27 | 24.55 | 19.09 | 10.91 | 5.45 | 0 |
 
-The maximum is 30 points. The engine uses fractional seconds and rounds the deduction to four decimal places.
-Policy 1 has no duration deduction. Policy 2 uses a ten-point maximum.
-Policies 3 through 9 use a twenty-point maximum. Policies 2 through 9 reach zero at five minutes.
+### Course series
 
-Policy 4 also subtracts five final-score points for portrait videos with verified height greater than width.
-The engine adds this deduction to the short-video deduction after learned scoring.
-A square or landscape video receives zero portrait deduction. Unknown dimensions also give zero deduction.
-Policy 5 also subtracts ten final-score points for a recorded Bilibili course series under one BV ID.
-The archive must contain at least two parts, and their verified total duration must exceed 18,000 seconds.
-Exactly five hours gives zero course-series deduction.
-The content-analysis batch classifies recorded course lessons from the assessment summary and series metadata.
-Apply the deduction only to a recorded-course classification with medium or high confidence.
-An unknown classification gives zero deduction and a warning in the round report.
-Other multipart content gives zero deduction.
-YouTube playlists and Bilibili collections across separate BV IDs are outside this rule.
-The engine adds all final-score deductions after learned scoring, then clamps the result at zero.
-Eligibility uses evidence quality before these final-score deductions.
-No minimum final score applies.
-Audio quality is not a criterion.
-Captions and frames support the four existing content criteria.
-Only rubric-5 evidence is eligible for reuse or new recommendation work.
-Input version 2 changes the evidence format and instructions. It keeps the same grades and formulas.
-A block citation refers to the group as a whole. The engine stores the original cue IDs for that group.
-The engine uses verified playback dimensions for portrait deductions, independent of the submitted frame size.
-Unsupported evidence remains unchanged. It requires a new evidence run.
-By default, the exact Bilibili tag `视频翻译` excludes a video from final selection.
-Watched and dismissed videos cannot enter a new final list.
+Deduct **25 points** if all conditions hold.
 
-A learned preference cannot override these checks.
-An unavailable video remains an access failure.
-It does not receive an invented low-quality label.
+| Check | Required evidence | If the check fails |
+| --- | --- | --- |
+| Platform | Bilibili | YouTube playlists receive no deduction. |
+| Membership | At least two verified parts or two distinct episodes in the candidate's group | Skip classification. |
+| Duration | Group total above 18,000 seconds | Exactly five hours costs zero. |
+| Content | The existing alignment batch identifies a recorded lesson with medium or high confidence. | Other content costs zero. Report missing or uncertain classifications in `course_series_warnings`. |
 
-## 2. Community response and screening
+**Detection order**
 
-YouTube uses likes divided by views.
-Bilibili uses likes, coins, and favorites divided by views.
-These measures belong to community response, separate from content quality.
-Before admission to the 100-video buffer, both platforms require views >= 100, likes >= 3, and likes/views >= 0.01.
-Bilibili additionally requires coins/views >= 0.001 and favorites/views >= 0.002.
-Missing required metrics fail admission.
-These hard floors use raw rates before the smoothing described below.
+1. Check the archive under one BV ID. Check the selected part, consecutive part numbers, unique CIDs, durations and declared count.
+2. Use that archive if it qualifies. Otherwise, check the collection in the existing metadata response.
+3. Check the collection count and membership. Require the selected upload's duration to match the sum of its parts.
+   Ignore paired label brackets when comparing titles for the same BV ID. Reject conflicting text or numbers.
+4. Compare the selected video with each original title across all sections. Normalize case, Chinese script and character width.
+5. Exclude trailers, announcements, conflicting sources and conflicting episode numbers. Use the rules below.
+6. Count the full duration of each matching BV ID once. Send only qualifying series to the existing classification batch.
+
+| Grouping rule | Scope | Membership |
+| --- | --- | --- |
+| Course name followed by `#` and a number | All sections | Match the name before `#`. Require a consecutive pair. Ignore shared suffixes and unnumbered entries. |
+| Title pattern | All sections | Compare fields in the same position. Keep matching separators and fixed text. Let the lesson number and topic vary. |
+| Named course | All sections | Match the course name before an episode marker. Require at least one consecutive pair. Allow other gaps. |
+| Shared text | All sections | Match a label at the start, at the end or in the same middle field. Exclude titles where the label moves. |
+| Numbers alone | Same section and source | Count only the consecutive sequence that includes the selected video. Reject duplicate numbers. |
+
+For other patterns with a mix of numbered and unnumbered lessons, use the shared label. Use numbers alone as a fallback.
+
+**Title patterns**
+
+- Compare fields by position, regardless of the length of earlier fields.
+- Require at least two letters or Chinese characters. Count one matching separator on each side of the field.
+- Require three characters for numbered patterns and four for unnumbered patterns. For example, `-电学-` counts as four.
+- For two unnumbered fields with a single separator, use the shared text rules below. A separator alone cannot establish a series.
+- Prefer the field that separates repeated groups. For example, `电学` and `力学` can identify two series under `物理`.
+- Prefer the larger group when the evidence is equal. Skip a tie between different groups.
+- If all lessons have numbers, require a consecutive pair and reject duplicate numbers.
+
+**Shared text without a fixed pattern**
+
+| Label | Minimum length |
+| --- | --- |
+| Plain text | Six Chinese characters or three English words. Ignore generic words such as `course`. |
+| Text ending with `系列`, `课程` or `课堂` | Four Chinese characters |
+| Text inside brackets | Four Chinese characters or two English words |
+
+Keep both sides of a slash together. Match each title directly to the selected title.
+Keep a single leading abbreviation such as `MIT` with an English subject. Reject conflicting university names.
+
+| Example | Decision |
+| --- | --- |
+| `【电赛】TI教程#1_入门` and `电赛TI教程#2，时钟` | Match `【电赛】TI教程#{n}`. Exclude `电赛TI教程答疑` and `【电赛】小车教程#1`. |
+| `第一课-电学-法拉第` and `第二课-电学-电场线` | Infer `第{n}课-电学-{topic}`. Exclude `第三课-力学-电学`. |
+| `量子动力学 第十二讲` and `量子动力学 第13讲` | Same name and consecutive numbers. Check duration and content. |
+| `1 幺半群1`, `2 幺半群2` and `3 群的定义` | Count the three lessons. Exclude an unnumbered introduction. |
+| `Lecture 1` and `Lecture 2` | Require a specific section name and consistent source evidence. |
+| Three independent quantum lectures from different sources | Shared subject alone gives no match. |
+| `优质课高中/省赛 涡流、电磁阻尼和电磁驱动` and `优质课高中/省赛 光学` | Match the shared prefix. Exclude `优质课高中/市赛` and `万有引力定律 优质课高中/省赛`. |
+| Four-hour course inside a 20-hour collection | Count four hours. Deduct zero. |
+
+Open **Score details** for the source, collection size, matched series, episode count, duration and classification or skip reason.
+The report stores the result in `ranking_adjustments.course_series` and the deduction in `ranking_adjustments.course_series_penalty`.
+
+## Community response and screening
+
+| Input | Rule |
+| --- | --- |
+| Rate | Divide each count by views. YouTube uses likes. Bilibili gives equal weight to likes, coins and favorites. |
+| Baseline $b$ | Use the middle sorted rate from at least 10 valid platform observations. Apply a minimum of $10^{-6}$. |
+| Fewer observations | Use 0.03 for likes, 0.01 for coins and 0.02 for favorites. |
+| Missing count or zero denominator | The helper returns 50. The raw admission check still rejects the video. |
 
 For metric count $c$, views $v$, and platform baseline $b$, the adjusted rate is
 
 $$
 \widehat r=\frac{c+1000b}{v+1000}.
 $$
-
-The baseline is the middle sorted rate when at least ten valid platform observations exist.
-Otherwise, initial baselines are 0.03 for likes, 0.01 for coins, and 0.02 for favorites.
-The implementation limits the baseline below by $10^{-6}$.
 
 The metric score is
 
@@ -101,57 +161,25 @@ $$
  \qquad \sigma(z)=\frac{1}{1+e^{-z}}.
 $$
 
-The rate-score helper assigns 50 to a missing count or zero denominator.
-Such entries fail the hard admission floors and cannot enter a new recommendation shortlist.
-Bilibili averages its three metric scores with equal weights.
-These correlated metrics do not count as independent evidence of quality.
+### Inspection priority
 
-Initial screening uses 70% community response and 30% title-anchor support.
-An anchor is a query term found in the returned metadata.
-Collection scans batches of up to 100 unique candidates.
-The eligible pool targets 71 familiar and 29 exploratory retrievals.
-Each batch fills only the remaining slots in its own group, using the highest screening scores.
-Later batches target deficient groups and preserve source attribution through search continuations.
-Duplicates and rejected candidates do not fill slots.
-This balance applies to collection, before inspection selection.
-Screening policy 5 combines 80% of the metadata screening score with 20% learned interest.
-The metadata score retains its 70% community-response and 30% title-anchor weights.
-The learned term uses topic-specific interest when verified title or tag context names that topic.
-Otherwise, it uses a broad-subject estimate when available.
-Unknown context receives a neutral value of 50.
-Repeated mentions of one topic count once, including mentions shared by the title and tags.
-Each topic also counts once when averaging verified depth estimates.
-The screening model uses verified video context and does not infer quality.
-It uses audience depth only when evidence or the user verifies the video level.
-It does not use speculative quality estimates.
-Screening policy 5 retains the 71 familiar and 29 exploratory eligible-pool targets.
-Policies 10 and 11 order the completed pool using the inspection priority $I=S_{\mathrm{screen}}-P_{\mathrm{short}}(t)$.
-Here $t$ is the metadata duration. A negative priority does not exclude the video.
-The engine favors queries with fewer selections. For several origins, the largest count applies.
-Higher inspection priority wins a tie. The canonical ID resolves equal priorities.
-Creator results use the executed seed query when available. Sources without a query can use their retrieval family.
-Home results share an inspection key. That key cannot establish topic overlap.
+| Stage | Calculation |
+| --- | --- |
+| Pool | Fill 71 familiar and 29 exploratory slots. Use the [batch limits](WORKFLOW.md#pool-limits). |
+| Metadata | 70% community response + 30% title anchors. An anchor is a query term in the metadata. |
+| Learned interest | Use a verified topic from the title or tags, then a broad subject, then 50. Count each topic once. |
+| Depth | Average only verified levels. Count each topic once. |
+| Screening | 80% metadata + 20% learned interest. Exclude estimates of content quality. |
+| Priority | $I=S_{\mathrm{screen}}-P_{\mathrm{short}}(t)$ with metadata duration. Negative values remain valid. |
+| Query coverage | Prefer fewer selections. For multiple origins, use the largest count. Break ties by priority, then canonical ID. |
+| Origin | Use the actual seed query for a creator. Use retrieval family if necessary. Home shares one inspection key. |
+| Relevance | The first 35 positions set group targets. Rebalance supported origins after [relevance checks](WORKFLOW.md#relevance). |
 
-The first 35 ranked candidates determine the target group mix.
-The engine balances queries again using supported origins and the available group slots.
-Pending entries compete without guaranteed slots.
-A creator exclusion removes eligibility without creating negative feedback.
-Creator IDs determine these exclusions.
-Account names serve only as labels.
-Unresolved creators remain eligible.
-Each round retains a fixed creator-rule snapshot for screening, assessment scheduling, and final selection.
-Rule changes apply to later rounds rather than changing an active or resumed round.
-Manual and account-specific imported rules remain separate from learning parameters.
-Policy 5 saves one learning-model reference when the round first executes.
-Screening, resumed work, previews, and final selection use that reference.
-Feedback saved during a round changes the model used by a later round.
-A dashboard rating saves before the next model fit.
-A new round or a preference export fits the model from the saved feedback when necessary.
-Unsupported round policies cannot resume. Current rounds retain their saved settings.
+- Pending videos receive no reserved slots. Duplicate and rejected videos fill no slots.
+- Freeze the model and creator rules for the round. Use them for continuation, preview and publication.
+- Save ratings immediately. Fit the model when necessary before a new round or preference export.
 
-## 3. Initial quality and interest
-
-The assessment uses four content criteria:
+## Initial quality and interest
 
 | Criterion | Initial content weight | Meaning |
 | --- | ---: | --- |
@@ -160,33 +188,21 @@ The assessment uses four content criteria:
 | Original contribution | 25% | Evidence of the uploader's own contribution |
 | Purposeful visuals | 10% | Visual material that supports the content |
 
-Rubric 5 judges substance and sampled focus against the video's purpose.
-Travel films can provide substance through concrete places, activities, and distinctive visual detail.
-Crafts and games can provide substance through visible execution, development, or outcomes.
-Instructional videos still need evidence of their explanations.
-A software demonstration does not establish that it teaches the underlying algorithm.
-Substance includes explanations needed to understand an instructional video.
-For other video types, judge substantial content against the video's purpose.
-A visual demonstration or performance does not need to teach a lesson.
-Silent frames cannot establish musical performance quality.
-Temporal gaps reduce confidence and widen the interval.
-They do not automatically prevent assessment of sampled relevance and focus.
-A title card alone or unrelated scenes can still leave the overall score unknown.
-Unknown sound, factual accuracy, and full-video pacing remain explicit limitations.
-This outcome is an assessment limitation, not a download failure or a low quality rating.
-A course label alone does not reduce quality.
-A short, complete explanation can have high quality.
-Visual assessment includes text readability, useful contrast, framing, and legible diagrams.
-Simple slides and phone recordings can satisfy these checks.
-Caption evidence cannot establish visual quality or AI generation.
-Creator reputation does not guarantee a high grade.
-Existing scorecards remain stored. New work and cache reuse require rubric 5.
+| Evidence | Interpretation |
+| --- | --- |
+| Instruction | Require the explanations that the lesson needs. Demonstrating software does not establish an explanation of its algorithm. |
+| Travel, crafts, games and performances | Assess visible places, actions, execution and outcomes according to purpose. |
+| Directness | Judge sampled focus. Gaps widen uncertainty. Samples cannot establish full pacing or continuity. |
+| Visuals | Check contrast, framing, legibility and diagrams. Simple slides or phone recordings can qualify. |
+| Captions | Keep cue IDs for each cited block. Text alone cannot establish visual quality or AI generation. |
+| Originality | Consider links, repost declarations, `中配` and YouDub. Separate source quality from uploader contribution. Leave unknown copyright codes unresolved. |
+| Unsupported evidence | A title card alone can leave quality unknown. Keep unsupported properties unknown. Use a new evidence run if necessary. |
+| Audio | Exclude audio quality. Silent frames cannot establish musical performance quality. |
 
-An assessed criterion has an integer grade from zero to four.
-Its normalized value is $u_j=\mathrm{grade}_j/4$.
-An unknown criterion uses a prior mean of 0.5 and a separate missingness predictor.
-Its stored grade remains unknown.
-It does not inherit a high grade from another criterion.
+- A short explanation can receive high grades. A course label alone costs no quality points. Creator reputation guarantees no grade.
+- Require the current scoring rubric for new work and cache reuse. Keep existing scorecards.
+- Grade each supported criterion from 0 to 4. Use $u_j=\mathrm{grade}_j/4$.
+- Keep unsupported grades unknown. Use a prior mean of 0.5 and a missingness predictor.
 
 For duration $t$ seconds, the derived initial quality index is
 
@@ -194,69 +210,24 @@ $$
 d=\min(t/3600,1),\qquad Q_0=95\sum_j w_j u_j+5d.
 $$
 
-Length contributes at most five points.
-The contribution rises to one hour and then remains constant.
-These initial weights express a design choice, not a fitted optimum.
-The saved holistic evidence score remains a separate historical observation.
-After assessment, a separate text-only call aligns up to 35 videos with saved interests.
-It uses the assessed title, specific and broad labels, and summary.
-It ignores retrieval origin and accepts only medium- or high-confidence matches.
-Accepted matches supply canonical broad-root features for learned lookup.
-Assessed topic labels remain unchanged.
+The duration benefit stops at five points after one hour. These weights express design choices.
+Keep the saved holistic score as a separate observation.
 
-Mapping policy 2 classifies the video's central subject.
-A crime match can include suspected, alleged, or unresolved crimes when investigation is central to the content.
-The match does not prove an offense or establish guilt.
-A brief poisoning warning in a pet-care video need not match crime.
-Mapping confidence describes topic relevance, not the probability that an allegation is true.
-The rationale must preserve uncertainty about allegations.
-These instructions do not change quality grades or existing user feedback.
+### Interest and topic labels
 
-The initial interest probability $I_0$ is 0.75 for a domain related to the user's stated interests.
-It is 0.35 for a known unrelated domain and 0.50 when domains are unknown.
-Search-domain labels describe retrieval context.
-They do not prove the video's semantic topic.
+| Context | Initial probability $I_0$ |
+| --- | ---: |
+| Related domain | 0.75 |
+| Known unrelated domain | 0.35 |
+| Unknown domain | 0.50 |
 
-New AI topic labels must be short subject names, with at most 120 characters and 12 words.
-Fresh assessments and reads of saved scorecards omit unusable topic labels before validation.
-The filter removes obvious citations, instructions, control characters, and editing notes from the label lists.
-The engine retains the raw model response and preserves numeric quality scores, saved ratings, and explicit user targets.
-Remaining schema or evidence errors use the existing bounded assessment fix workflow.
-This check detects common formatting errors. It does not prove that a topic correctly describes the video.
+- Align up to 35 assessed titles, summaries and labels in one text batch. Ignore retrieval origin.
+- Accept canonical matches at medium or high confidence. Preserve original labels and user ratings.
+- Match the central subject. A crime investigation can qualify without establishing guilt. Preserve uncertainty about allegations.
+- Limit each new topic label to 120 characters and 12 words. Remove citations, instructions, control characters and editing notes.
+- Filter fresh and saved labels before validation. Retain raw responses, scores and explicit targets. Retry remaining errors within the saved limits.
 
-Source links, repost declarations, `中配`, and YouDub disclosures inform originality assessment.
-A source link alone does not prove copying.
-An unfamiliar copyright enum remains uninterpreted.
-The model must distinguish source teaching quality from the uploader's contribution.
-
-## 4. Logistic components
-
-Current ratings use categorical topic, subject, depth, and quality responses.
-The quality model factors its categorical likelihood into logistic events.
-Each event uses a predictor vector and a proper Gaussian prior:
-
-$$
-y_i\sim\operatorname{Bernoulli}(\sigma(o_i+x_i^T\beta)),
-\qquad \beta_j\sim N(0,s_j^2).
-$$
-
-Numerical clipping keeps offsets finite.
-It does not limit the final learned probability.
-An offset also enters as a predictor, so learning can cancel that offset.
-Prior standard deviations are 0.60 for domain and topic corrections and 0.35 for other implemented corrections.
-These priors have full support and fixed finite precision.
-
-Quality predictors include criteria, missingness indicators, duration, platform, and source indicators.
-Several tags form one predictor vector for one judgment.
-They do not create duplicate observations.
-The engine rebuilds models from current training labels.
-An edit replaces one effective observation.
-
-The current interface uses four independent structured ratings.
-Binary upvote and downvote commands and migration tools are not available.
-Model version 8 retains its portable parameter groups for exact preference transfer.
-
-## 5. Full ranking
+## Full ranking
 
 The initial weighted score is
 
@@ -264,95 +235,52 @@ $$
 B=0.60Q+0.25I+0.05E+0.05R+0.05D.
 $$
 
-All components use a scale from zero to 100.
-Without structured feedback, quality and interest use their initial priors.
-The next section defines the structured replacements.
-$E$ is community response.
-For age $a$ in years, recency is $R=100/(1+a/10)$.
-A missing publication date gives $R=50$.
+| Component | Weight | Value on a 0–100 scale |
+| --- | ---: | --- |
+| Quality $Q$ | 60% | Learned [ordinal quality](#ordinal-quality) or initial quality |
+| Interest $I$ | 25% | Learned [interest](#topic-and-broad-subject-interest) with [depth fit](#depth-fit) or initial interest |
+| Community $E$ | 5% | Adjusted rate score |
+| Recency $R$ | 5% | $100/(1+a/10)$ for age $a$ in years. Use 50 for an unknown date. |
+| Creator diversity $D$ | 5% | $100/(1+n+0.1h)$. Count current picks in $n$ and recent exposures in $h$ for that creator. |
 
-Creator diversity is $D=100/(1+n+0.1h)$.
-Here, $n$ counts this creator in the developing list.
-The value $h$ counts the creator in recent recommendation exposures.
-Randomness enters discovery rather than adding a random final-score bonus.
-This score component measures creator diversity.
-Screening policy 5 also applies a separate diversity rule when it constructs each platform list.
-Under ranking policies 7 and 8, a search candidate must match at least one source intent before admission.
-Policies 9 through 11 check ranked candidates against the selected topic and the query that ran.
-The engine excludes clear mismatches before assessment. It checks uncertain matches against assessed content before selection.
-A close facet can match the subject. An incidental mention or shared category cannot establish relevance.
-An independent Home result can enter through that source.
-Ranking policy 6 checks search relevance after assessment.
-The Familiar label compares assessed subjects with the frozen interests.
-Only relevant queries can contribute to the overlap check or record a recommendation for their branch.
-
-For each candidate, count earlier picks that share a verified query, primary narrow topic, secondary-school course format, or assessed travel destination.
-The engine first prefers countries or territories outside the previous published list on that platform.
-It relaxes this destination preference if it needs the remaining candidates to fill the list.
-A list without that destination ends its cooldown.
-Policies 1 through 9 prefer the lowest overlap count before comparing scores.
-Policy 10 subtracts eight points per overlap, up to 16 points. Saved rounds retain their original policy.
-For policy 11, let $n_i$ count earlier overlapping videos in the same platform list.
-Count each earlier video once, even if several criteria match. The cost has no cap.
-The engine selects the highest priority $U_i$ within the applicable destination group.
-
-$$
-C_i=20n_i,\qquad U_i=S_i-C_i.
-$$
-
-A negative priority remains valid. Ties favor the higher final score, fewer overlaps, then the greater canonical ID.
-The cost changes selection order only. It cannot affect displayed scores or feedback learning.
-Primary labels match after normalization, including possessives and multiword phrase containment.
-Broad subject labels do not create a match.
-High-school and Gaokao markers come from titles and metadata tags.
-Missing labels do not create a match.
-The `selection_diversity` record stores the overlap count. Version 2 also stores the cost and selection priority.
-This selection rule changes no quality grade, component weight, or preference posterior.
-It adds no model calls. It cannot guarantee semantic uniqueness when labels or query coverage are incomplete.
-Different videos about the same subject can therefore recur.
-A subject match alone does not establish repeated content or equal explanatory depth.
-
-Current profiles rank with $B$, using learned structured quality and interest.
-The initial component weights remain a ranking policy.
-An empty internal overall model does not change this score.
-Historical snapshots can retain an older overall adjustment.
-Published historical lists retain their saved scores.
-Later runs use the current model.
-
-Provisional previews use the round's saved ranking policy and accepted interest mappings.
-For policies 5 through 11, let $L$ be the final score after learned calibration.
-The published score is
+Use the calibrated score $L$ from the weighted components. Apply [final deductions](#score-deductions) once.
 
 $$
 S=\max(0,L-P_{\mathrm{short}}-P_{\mathrm{portrait}}-P_{\mathrm{course}}).
 $$
 
-The course deduction is $P_{\mathrm{course}}=10$ when both course-series conditions hold and classification confidence is medium or high.
-Otherwise, $P_{\mathrm{course}}=0$.
-The engine applies no minimum final score. Each deduction applies once to the calibrated score. The engine uses verified playback duration and never adds the inspection priority to this calculation.
-Previews create no recommendation history.
+### Selection order
 
-## 6. Structured feedback
+1. Prefer countries and territories absent from the previous published list for this platform. Relax this preference to fill gaps.
+2. Count each earlier overlapping pick once in $n_i$. Use only relevant queries.
+3. Select the greatest priority $U_i$ in the destination group. Allow negative priority.
+4. Break ties by higher final score, fewer overlaps, then greater canonical ID.
 
-Topic interest, broad-subject interest, depth fit, and video quality are independent dimensions.
-Low, Medium, and High represent observed categories.
-Blank means no observation.
-Medium interest means indifference.
-Medium quality means acceptable quality.
-An empty field is not a Medium response.
-The review panel uses a brown Save button for a group without a saved rating.
-Use Clear to remove a saved dimension.
+$$
+C_i=20n_i,\qquad U_i=S_i-C_i.
+$$
 
-New assessments provide cited content topics and audience levels.
-A separate bounded labeling job can update older videos from retained captions.
-Search queries do not populate rating topics.
-The user can edit each label or audience level.
+| Overlap signal | Match |
+| --- | --- |
+| Query | Shared verified query. A shared Home source does not qualify. |
+| Topic | Normalized primary label, including possessives and multiword phrase containment. Broad subjects and missing labels do not qualify. |
+| School course | Shared secondary-school or Gaokao markers in titles or tags |
+| Travel | Shared assessed destination |
 
-Ratings provide the observations used for learning.
-Tag exclusions remain separate explicit rules.
-Applied tag rules operate during screening and final selection.
-They require matching observed tags.
-The user can remove an exclusion.
+The cost has no cap. It changes order only. `selection_diversity` records count, cost and priority.
+Incomplete labels can allow repeated subjects. Discovery can vary. Final scores receive no random bonus.
+Previews use the saved model and accepted mappings. They create no recommendation history.
+
+## Structured feedback
+
+| Input | Effect |
+| --- | --- |
+| Blank or **Clear** | No active observation for that dimension |
+| Medium interest | Indifference |
+| Medium quality | Acceptable quality |
+| Edit | Replace the effective observation. Keep other dimensions independent. |
+| Topic or level correction | Use the user's label. The engine can label older videos from retained captions. |
+| Tag exclusion | Require an observed tag match during screening and selection. Add no training label. |
 
 ### Topic and broad-subject interest
 
@@ -367,38 +295,35 @@ Use $b=0.75$ for an onboarding-related topic or subject and $b=0.35$ otherwise.
 Current distinct-video category counts $n$ give posterior $\operatorname{Dirichlet}(\alpha+n)$.
 The interest index is $100[P(\mathrm{High})+0.5P(\mathrm{Medium})]$.
 
-The earliest explicit topic or depth action anchors the topic's parent domains.
-Edits and clears preserve that anchor.
-An explicit onboarding change can change the prior.
-A new dislike cannot move the prior by changing the parent association.
+#### Rating scope
 
-A topic judgment does not update parent, sibling, global, or creator dislikes.
+- The earliest explicit topic or depth action anchors the topic's parent domains.
+- Edits and clears preserve that anchor. An explicit onboarding change can change the prior.
+- A topic judgment does not update parent, sibling, global, or creator dislikes.
+- Canonical alignment contributes to broad-domain lookup. It does not replace assessed specific or broad labels. Lookup also retains raw broad labels so existing subject ratings and learned coefficients remain usable.
+- New rounds do not inherit final interest membership from retrieval domains when content labels are missing.
+- Manual per-video topic and domain feedback contributes at its own scope. Matching specific-topic scores take precedence over broad-root scores.
 
-Canonical alignment contributes to broad-domain lookup. It does not replace assessed specific or broad labels.
-Lookup also retains raw broad labels so existing subject ratings and learned coefficients remain usable.
-New rounds do not inherit final interest membership from retrieval domains when content labels are missing.
+#### Lookup order
 
-Manual per-video topic and domain feedback contributes at its own scope.
-Matching specific-topic scores take precedence over broad-root scores.
+- Depth feedback then adjusts interest for the assessed topic and audience level. Direct feedback for that level takes precedence over transferred depth fit.
+- Several matching topic scores use an average.
+- A saved topic change moves the active depth observation to the same target and retains its level and response.
+- Each video contributes at most one active observation per dimension.
+- When targets conflict, use the specific interest target. Keep imported counts unchanged.
 
-Depth feedback then adjusts interest for the assessed topic and audience level.
-Direct feedback for that level takes precedence over transferred depth fit.
+#### Label corrections
 
-Several matching topic scores use an average.
-A saved topic change moves the active depth observation to the same target and retains its level and response.
-Each video contributes at most one active observation per dimension.
-For older conflicting targets, the specific interest target takes precedence. Imported aggregate counts remain unchanged.
-
-Alignment policy 4 can match a new primary topic to an established label.
-User-approved corrections for the same video take precedence over model matches.
-The effective primary replaces the original primary for preference lookup and overlap detection.
-Independent secondary labels remain available. The original label stays in the quality evidence.
-The mapping changes no quality grade. Only a saved rating contributes an observation.
+- The engine can match a new primary topic to an established label.
+- User-approved corrections for the same video take precedence over model matches.
+- The effective primary replaces the original primary for preference lookup and overlap detection.
+- Independent secondary labels remain available. The original label stays in the quality evidence.
+- The mapping changes no quality grade. Only a saved rating contributes an observation.
 
 ### Depth fit
 
 Depth uses an exact categorical model for each observed topic and audience level.
-The responses are want deeper, suitable, and want lighter.
+The responses are **Want deeper**, **Suitable** and **Want lighter**.
 Their Dirichlet prior is $(0.5,1,0.5)$.
 For an observed level, $s=P(\mathrm{suitable})$ multiplies interest odds by $s/(1-s)$.
 Its prior mean of 0.5 is neutral.
@@ -417,68 +342,70 @@ $$
 P(\mathrm{suitable}\mid\mu,l)=1-P(\mathrm{deeper})-P(\mathrm{lighter}).
 $$
 
-Adaptive one-dimensional quadrature approximates this posterior.
-The transfer adds $\operatorname{logit}(s_{post})-\operatorname{logit}(s_{prior})$ to interest log odds.
-Thus, no feedback gives no adjustment.
-Want deeper shifts preference upward, while want lighter shifts it downward.
-Direct categorical feedback takes precedence when that candidate level receives observations.
-The directional model does not add duplicate categorical counts.
+- Adaptive one-dimensional quadrature approximates this posterior.
+- The transfer adds $\operatorname{logit}(s_{post})-\operatorname{logit}(s_{prior})$ to interest log odds.
+- No feedback gives no adjustment. **Want deeper** shifts preference upward. **Want lighter** shifts preference downward.
+- Direct categorical feedback takes precedence when that candidate level receives observations.
+- The directional model does not add duplicate categorical counts.
+- Directional transfer adjusts ranking. It does not model joint probabilities. Its fixed width cannot model every response distribution.
+- The exact categorical consistency result applies to directly observed topic-level groups.
+- No unconditional convergence claim applies to transferred scores at an unobserved level.
+- The engine clips depth suitability to $10^{-12}$ through $1-10^{-12}$ before conversion to log odds.
 
-This transfer is a ranking policy, not a calibrated joint probability model.
-Its fixed noise width cannot represent every possible response distribution.
-The exact categorical consistency result applies to directly observed topic-level groups.
-No unconditional convergence claim applies to transferred scores at an unobserved level.
+#### Audience levels
 
-The engine clips depth suitability to $10^{-12}$ through $1-10^{-12}$ before conversion to log odds.
-Depth does not change quality or domain interest.
-Unknown audience levels retain feedback but do not adjust future scores.
-The model supplies a cited level when the evidence supports one.
-The user can override that level.
-The engine distinguishes an AI estimate from an explicit user level.
-An explicit Unknown choice prevents the AI estimate from overriding that judgment.
-Later labels can resolve a pending AI level.
-Errors in estimated levels can still bias depth predictions.
-Duration does not establish audience level.
+- Depth does not change quality or domain interest.
+- Unknown audience levels retain feedback but do not adjust future scores.
+- The model supplies a cited level when the evidence supports one. The user can override that level.
+- An explicit Unknown choice prevents the AI estimate from overriding that judgment.
+- Later labels can resolve a pending AI level. Errors in estimated levels can still bias depth predictions.
+- Duration does not establish audience level.
+
+### Logistic components
+
+Each categorical quality judgment supplies logistic events with Gaussian priors.
+
+$$
+y_i\sim\operatorname{Bernoulli}(\sigma(o_i+x_i^T\beta)),
+\qquad \beta_j\sim N(0,s_j^2).
+$$
+
+- Numerical clipping keeps offsets finite. It does not limit the final learned probability.
+- An offset also enters as a predictor, so learning can cancel that offset.
+- Prior standard deviations are 0.60 for domain and topic corrections and 0.35 for other implemented corrections.
+- These priors have full support and fixed finite precision.
+- Quality predictors include criteria, missingness indicators, duration, platform, and source indicators.
+- Several tags form one predictor vector for one judgment. They do not create duplicate observations.
+- The engine rebuilds models from current training labels. An edit replaces one effective observation.
 
 ### Ordinal quality
 
-The quality model uses two logistic stages:
+The model uses two stages.
 
 $$
 a=P(\mathrm{Medium\ or\ High}),\quad b=P(\mathrm{High}\mid\mathrm{not\ Low}).
 $$
 
 The category probabilities are $(1-a,\ a(1-b),\ ab)$.
-A Low response supplies only the first-stage event.
-Medium and High responses also supply the conditional second-stage event.
-This is one categorical likelihood, not duplicate votes or fractional Bernoulli labels.
 
-The quality index is $Q=100[0.5P(\mathrm{Medium})+P(\mathrm{High})]$.
-It represents expected ordinal utility, not a binary approval percentage.
-Initial stage offsets use the quality prior when the retired binary model has no observations.
-Learned corrections can cancel these offsets.
-An empty compatibility model supplies the baseline without retaining binary votes.
+- A Low response supplies only the first-stage event. Medium and High responses also supply the conditional second-stage event.
+- Both stages describe one categorical judgment.
+- The quality index is $Q=100[0.5P(\mathrm{Medium})+P(\mathrm{High})]$.
+- The index measures expected ordinal utility. It does not measure binary approval.
+- Stage offsets start from the quality prior. Learned corrections can cancel them.
 
-## 7. Calibration and evaluation
+## Calibration and evaluation
 
-The calibration cohort contains thirty previously unrated videos, fifteen from each platform.
-Selection balances available groups and limits repeated creators and retrieval families.
-It excludes creators already present in active training feedback.
-This does not guarantee semantic diversity across all possible subjects.
+| Decision | Rule |
+| --- | --- |
+| Reserve | Select 15 unrated videos per platform. Balance available groups. Limit repeated creators and retrieval families. |
+| Holdout | Exclude training creators. Keep all feedback for a reserved creator outside training until release. |
+| Release | Save evaluation first. Require at least 26 judgments per main channel for a completed review. |
+| Expiration | An incomplete reservation expires after 60 distinct newly rated videos. Expiration does not prove calibration. |
+| Metrics | Report Brier score, log loss, prior comparisons and creator-group bootstrap intervals. Use multiclass losses for categories. |
+| Limits | Reliability bins compare predicted and observed binary frequencies. Small samples cannot guarantee interval coverage or semantic diversity. |
 
-Known creators stay entirely in training or holdout.
-Feedback from other videos by a reserved holdout creator also waits for release.
-The engine saves evaluation before it releases reserved labels into training.
-It releases a completed review with at least 26 judgments in each main channel.
-An incomplete reservation also expires after sixty distinct newly rated videos.
-Expiration does not establish successful calibration.
-
-Reports include Brier score, log loss, prior comparisons, and creator-group bootstrap intervals.
-Binary reliability bins compare predicted and observed response frequencies.
-Categorical responses use multiclass losses.
-The small-sample bootstrap does not guarantee nominal interval coverage.
-
-The development check requires:
+### Development checks
 
 1. A thirty-video cohort and at least 26 judgments per main channel.
 2. At least ten judgments per channel and platform.
@@ -487,57 +414,44 @@ The development check requires:
 5. At least six holdout creator groups for each checked response type.
 6. No detected Brier degradation relative to the prior.
 
-The check includes mixed binary and structured response types separately.
-Only known-level depth feedback can establish known-level depth coverage.
-The separate overall model is outside this main-channel check.
-Wide intervals do not prove equivalence or improvement.
+#### Evaluation limits
 
-Read-only status does not fit a missing model.
-Changed labels or effective features invalidate affected frozen evaluations.
-A new response type requires new holdout coverage.
-Training on released labels does not replace the earlier test result.
+- The check includes mixed binary and structured response types separately.
+- Only known-level depth feedback can establish known-level depth coverage.
+- The separate overall model is outside this main-channel check.
+- Wide intervals do not prove equivalence or improvement.
+- Read-only status does not fit a missing model.
+- Changed labels or effective features invalidate affected frozen evaluations.
+- A new response type requires new holdout coverage.
+- Training on released labels does not replace the earlier test result.
 
-Evidence maintenance adds derived feature records after source checks.
-Corrections include the current missing-caption deduction, which replaces any earlier deduction.
-They preserve original ratings, scorecards, and captured features.
-Incomplete source metadata can pause quality fitting.
-Maintenance uses retained frames and captions without downloading replacement media.
+### Evidence maintenance
 
-## 8. Transfer of learned parameters
+- Evidence maintenance adds derived feature records after source checks.
+- Corrections include the current missing-caption deduction, which replaces any earlier deduction.
+- Corrections preserve original ratings, scorecards, and captured features.
+- Incomplete source metadata can pause quality fitting.
+- Maintenance uses retained frames and captions without downloading replacement media.
 
-Preference file format 4 remains unchanged. Coverage summary version 2 requires an updated plugin.
+## Transfer of learned parameters
 
-Preference format 4 transfers interests, model version 8 parameters, watched video IDs, a bounded exploration summary, and manual creator exclusions.
+| Data | Representation or effect |
+| --- | --- |
+| Compatibility | Export preference format 5. Accept formats 4 and 5 with model 8 and feature format 1. |
+| Starter | Keep interests, parameters and uncertainty. Clear watched IDs, creator exclusions and exploration progress. |
+| Logistic groups | Names, means and full covariance or precision. Aggregate sparse precision before export. Exclude observation rows. |
+| Categories | Dirichlet concentration parameters and aggregate counts |
+| Depth | Posterior summaries and a 3 × 3 table of level and response counts per topic |
+| Quality | Both conditional models |
+| Coverage | Up to 1,024 nodes, relative ages and counts by platform and root. Merge counters by maximum. Missing counters start at zero. |
+| Watched IDs | Merge IDs without titles, ratings or chronology. |
+| Creator exclusions | Replace manual creator lists. Keep account blacklists local. |
+| Tag settings | Format 5 replaces `preferences.excluded_tags` and `preferences.disabled_builtin_tags` for each platform. Format 4 and the starter preserve local tags. |
+| Local data | Preserve corrections, ratings and lists locally. Exclude test cohorts and validation claims from transfer. |
 
-The engine rejects other preference formats before import changes the profile.
+### Update the imported model
 
-
-The included starter preset preserves interests, parameters, and parameter uncertainty from the supplied export.
-It clears watched IDs, creator exclusions, and exploration progress.
-Import replaces manual creator lists independently of learned parameters. These rules never create negative ratings.
-Blacklist sync combines the account-specific blacklist with the current manual rules.
-The exploration summary contains at most 1,024 hierarchy nodes, aggregate counts, and relative round ages.
-It contains no individual video history.
-Logistic channels retain parameter names, posterior means, and the full covariance or precision matrix.
-Sparse fits aggregate their precision matrix before export. They do not export per-observation feature rows.
-Categorical groups retain Dirichlet concentration parameters and aggregate observation counts.
-Depth models retain their posterior summaries and a three-by-three table of level/response counts per topic.
-These counts are sufficient statistics for the implemented depth likelihood. They contain no video identities or chronology.
-The watched-video ID list contains no titles, ratings, or recommendation records.
-Coverage summary version 2 adds aggregate, per-platform, and broad-root use counters.
-
-
-The new plugin accepts version 1 summaries. Older plugin releases do not read version 2 summaries.
-A version 1 import starts new counters at zero and preserves old aggregate counts.
-Merge uses maximum counter values, so repeated imports do not add duplicate use.
-Import merges those IDs into the target profile's watched state to prevent exact repeats.
-The target profile keeps its local ratings, video lists, tag rules, and account-specific blacklist copies.
-Quality calibration retains both continuation-stage models.
-Transfers exclude per-video topic and level corrections, test cohorts, and validation claims.
-Local saved corrections remain visible in the dashboard.
-They continue to label local videos without adding their old ratings to training.
-
-For a logistic parameter vector, import uses the saved Gaussian approximation as a proper prior:
+Use the saved Gaussian approximation as a proper prior.
 
 $$
 \beta\sim N(m_0,\Sigma_0),\qquad
@@ -546,34 +460,31 @@ $$
 +\sum_{i\in D_{\mathrm{new}}}\log p(y_i\mid x_i,\beta)+C.
 $$
 
-The implementation preserves off-diagonal correlations.
-New coefficients receive the usual independent proper priors.
-MAP fitting and a full Hessian update the imported Gaussian approximation.
-This is sequential approximate Bayesian learning. It does not reconstruct the original non-Gaussian posterior from raw observations.
-Immediately after import, predictions and parameter uncertainty match the exported approximation, subject to floating-point arithmetic.
-Per-video corrections and local exclusion rules are outside this comparison.
+- The implementation preserves off-diagonal correlations. New coefficients receive the usual independent proper priors.
+- MAP fitting and a full Hessian update the imported Gaussian approximation.
+- Sequential Bayesian updates cannot reconstruct the original non-Gaussian posterior from aggregate parameters.
+- Immediately after import, predictions and parameter uncertainty match the exported approximation, subject to floating-point arithmetic.
+- Per-video corrections and local exclusion rules are outside this comparison.
+- For each categorical group, new counts add to the imported concentration vector.
+- Depth fitting combines imported aggregate counts with new counts and repeats its numerical integration.
+- Each topic uses at most nine level-response counts. This is the same likelihood as separate response rows.
 
-For each categorical group, new counts add to the imported concentration vector.
-Depth fitting combines imported aggregate counts with new counts and repeats its numerical integration.
-Each topic uses at most nine level-response counts. This is the same likelihood as separate response rows.
-Local ratings saved before import do not enter these likelihoods again.
-Editing an older rating supplies one new post-import observation. Later edits replace that post-import observation.
-Clearing it removes its post-import contribution.
-Clearing cannot remove an unidentified historical observation embedded in the imported aggregate posterior.
-Replacing the imported baseline with an earlier recovery file can restore its earlier parameters.
-Repeated import replaces the baseline. It does not add two copies of the same parameters.
-Frozen evaluation results cannot cross an import boundary.
+### Ratings after import
 
-The consistency assumptions below apply to a fixed imported proper prior and sufficiently many subsequent distinct-video observations.
-Repeated transfers of successively approximated posteriors do not establish unconditional consistency.
+- Local ratings saved before import do not enter these likelihoods again.
+- Editing an older rating supplies one new post-import observation. Later edits replace that post-import observation.
+- Clearing it removes its post-import contribution.
+- Clearing cannot remove an unidentified historical observation embedded in the imported aggregate posterior.
+- Import the recovery file to restore its parameters.
+- Repeated import replaces the baseline. It does not add two copies of the same parameters.
+- Frozen evaluation results cannot cross an import boundary.
+- The consistency assumptions below apply to a fixed imported proper prior and sufficiently many subsequent distinct-video observations.
+- Repeated transfers of successively approximated posteriors do not establish unconditional consistency.
 
-## 9. Consistency assumptions
+## Consistency assumptions
 
-Infinite feedback alone is insufficient.
-Repeated edits to one rating remain one observation.
-Unobserved topics and confounded creator effects cannot become identifiable through unrelated feedback.
-
-For a fixed model version and finite covered feature support, sufficient conditions are:
+Each edit replaces one observation. More ratings cannot identify unobserved topics or confounded creator effects.
+The following conditions assume a fixed model and finite feature support.
 
 1. Distinct videos supply stationary, conditionally independent responses with probabilities strictly between zero and one.
 2. Each covered context has positive limiting observation frequency. Missing labels do not select outcomes after conditioning on modeled features.
@@ -582,41 +493,38 @@ For a fixed model version and finite covered feature support, sufficient conditi
 5. The prior is proper and positive near the true target, with fixed finite precision.
 6. Plug-in component offsets converge uniformly where an overall or ordinal stage uses them.
 
-Under regular finite-dimensional conditions, the exact posterior concentrates around the true identified target.
-Consequently, predictions converge on the covered support.
+### Limits of inference
 
-The normalized likelihood contrast is a negative weighted sum of Bernoulli KL divergences.
-Positive coverage and identifiability separate the truth from alternatives.
-The fixed Gaussian log prior divided by sample size tends to zero.
-Its positive local density supplies prior mass near the truth.
-The standard concentration argument then applies on the identifiable design span.
-Null-space coefficients can retain prior uncertainty.
-Uniformly vanishing offset errors preserve the limiting likelihood contrast.
+- Under regular finite-dimensional conditions, the exact posterior concentrates around the true identified target. Consequently, predictions converge on the covered support.
+- The normalized likelihood contrast is a negative weighted sum of Bernoulli KL divergences. Positive coverage and identifiability separate the truth from alternatives.
+- The fixed Gaussian log prior divided by sample size tends to zero. Its positive local density supplies prior mass near the truth.
+- The standard concentration argument then applies on the identifiable design span. Null-space coefficients can retain prior uncertainty.
+- Uniformly vanishing offset errors preserve the limiting likelihood contrast.
 
-Routine inference uses MAP with a Laplace approximation.
-Small models use a full Hessian.
-Larger models use matrix-free preconditioned conjugate gradients.
-Prediction uses finite Gaussian quadrature.
-These are numerical approximations, with conditional asymptotic justification rather than exact finite-sample posterior calculations.
+#### Numerical methods
 
-For a fixed categorical group, the exact posterior is $\operatorname{Dirichlet}(\alpha+n)$.
-If that group's distinct-video sample grows under stationary independent responses, empirical proportions converge and posterior variance tends to zero.
-Each topic or level group needs its own coverage.
-The ordinal model also requires positive second-stage frequency and well-specified conditional models.
+- Routine inference uses MAP with a Laplace approximation. Small models use a full Hessian.
+- Larger models use matrix-free preconditioned conjugate gradients.
+- Prediction uses finite Gaussian quadrature.
+- Numerical approximations have conditional asymptotic support. Finite samples can introduce error.
+- For a fixed categorical group, the exact posterior is $\operatorname{Dirichlet}(\alpha+n)$.
+- If that group's distinct-video sample grows under stationary independent responses, empirical proportions converge and posterior variance tends to zero.
+- Each topic or level group needs its own coverage.
+- The ordinal model also requires positive second-stage frequency and well-specified conditional models.
 
-The project does not claim unconditional consistency for growing hierarchies, changing preferences, missing predictors, selective feedback, or arbitrary adaptive retrieval.
-Difficulty-related abstentions can violate the missing-label assumption.
-Model misspecification can produce a best-fitting approximation instead of the actual preference.
+#### Coverage limits
 
-There is no fixed observation cap, forgetting window, or learned correction cap.
-Unseen features retain prior uncertainty.
-Evidence-sensitivity intervals remain separate from point predictions.
-Persistent artificial measurement noise does not enter the point prediction.
+- The project does not claim unconditional consistency for growing hierarchies, changing preferences, missing predictors, selective feedback, or arbitrary adaptive retrieval.
+- Difficulty-related abstentions can violate the missing-label assumption.
+- Model misspecification can produce a best-fitting approximation instead of the actual preference.
+- There is no fixed observation cap, forgetting window, or learned correction cap.
+- Unseen features retain prior uncertainty.
+- Evidence-sensitivity intervals remain separate from point predictions. Persistent artificial measurement noise does not enter the point prediction.
 
 ## References
 
 - [Stan regression models](https://mc-stan.org/docs/stan-users-guide/regression.html).
 - [Stan categorical and Dirichlet distributions](https://mc-stan.org/docs/functions-reference/multinomial-distribution.html).
-- [Miller, 2021](https://www.jmlr.org/papers/v22/20-469.html): posterior concentration and Laplace conditions.
-- [Kasprzak, Giordano, and Broderick, 2025](https://www.jmlr.org/beta/papers/v26/24-0619.html): finite-sample Laplace accuracy.
-- [Li et al.](https://arxiv.org/abs/1003.5956): assumptions for offline recommendation evaluation.
+- [Miller, 2021](https://www.jmlr.org/papers/v22/20-469.html) — posterior concentration and Laplace conditions.
+- [Kasprzak, Giordano, and Broderick, 2025](https://www.jmlr.org/beta/papers/v26/24-0619.html) — finite-sample Laplace accuracy.
+- [Li et al.](https://arxiv.org/abs/1003.5956) — assumptions for offline recommendation evaluation.

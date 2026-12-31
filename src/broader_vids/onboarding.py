@@ -293,7 +293,7 @@ def next_steps(*, asr_model=None, skill_namespace=None, host="codex"):
         )
     actions = {
         "dashboard": {
-            "description": "The local dashboard lets you edit interests, rate videos, manage exclusions, and use optional calibration. Open Preferences, then Import/Export to transfer interests, learned weights, watched video IDs, compact topic coverage, and manual creator exclusions. Other video history, tag rules, and account-specific blacklists stay on this device. Open Preferences, then Notifications to manage optional ntfy delivery.",
+            "description": "The local dashboard lets you edit interests, rate videos, manage exclusions, and use optional calibration. Open Preferences, then Import/Export to transfer interests, learned weights, watched video IDs, compact topic coverage, manual creator exclusions, excluded tags and disabled built-in tags. Other video history and account-specific blacklists stay on this device. Open Preferences, then Notifications to manage optional ntfy delivery.",
             "request": "Use Broader Vids to open my dashboard.",
             "skill_name": "broader-vids-dashboard",
         },

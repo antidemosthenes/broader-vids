@@ -1,5 +1,18 @@
 import { esc } from "./ui.js";
 
+function seriesDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "Duration unavailable";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return [
+    hours && hours + " h",
+    minutes && minutes + " min",
+    seconds % 60 && (seconds % 60) + " s",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function scoreDetails(item, weights) {
   const names = {
     quality: "Quality",
@@ -47,48 +60,75 @@ export function scoreDetails(item, weights) {
       "</p>";
   if (item.ranking_adjustments?.version === 2) {
     const adjustment = item.ranking_adjustments;
+    const row = (label, value) =>
+      `<tr><th scope="row">${label}</th><td>${esc(value)}</td></tr>`;
+    const deduction = (label, points) =>
+      row(label, points === 0 ? "0 points" : "−" + num(points) + " points");
     html +=
-      '<h4 class="score-heading">Score deductions</h4><table><tbody><tr><th scope="row">Before deductions</th><td>' +
-      num(adjustment.score_before_duration_penalty) +
-      ' / 100</td></tr><tr><th scope="row">Short-video deduction</th><td>−' +
-      num(adjustment.short_video_penalty) +
-      " points</td></tr>";
+      '<h4 class="score-heading">Score deductions</h4><table><tbody>' +
+      row(
+        "Before deductions",
+        num(adjustment.score_before_duration_penalty) + " / 100",
+      ) +
+      deduction("Short-video deduction", adjustment.short_video_penalty);
     if (typeof adjustment.portrait_video_penalty === "number") {
       const dimensions = adjustment.video_dimensions;
       html +=
-        '<tr><th scope="row">Portrait video deduction</th><td>−' +
-        num(adjustment.portrait_video_penalty) +
-        ' points</td></tr><tr><th scope="row">Video dimensions</th><td>' +
-        (dimensions
-          ? esc(dimensions.width + " × " + dimensions.height)
-          : "Unavailable") +
-        "</td></tr>";
+        deduction(
+          "Portrait video deduction",
+          adjustment.portrait_video_penalty,
+        ) +
+        row(
+          "Video dimensions",
+          dimensions
+            ? dimensions.width + " × " + dimensions.height
+            : "Unavailable",
+        );
     }
     if (typeof adjustment.course_series_penalty === "number") {
       const course = adjustment.course_series;
-      html +=
-        '<tr><th scope="row">Course series deduction</th><td>−' +
-        num(adjustment.course_series_penalty) +
-        " points</td></tr>";
+      html += deduction(
+        "Course series deduction",
+        adjustment.course_series_penalty,
+      );
       if (course) {
-        html +=
-          '<tr><th scope="row">Series length</th><td>' +
-          esc(course.part_count) +
-          " parts · " +
-          num(course.total_duration_seconds / 3600) +
-          ' hours</td></tr><tr><th scope="row">Course classification</th><td>' +
-          esc(course.status.replaceAll("_", " ")) +
-          " · " +
-          esc(course.confidence) +
-          " confidence. " +
-          esc(course.rationale) +
-          "</td></tr>";
+        const collection = course.source === "bilibili_collection";
+        if (collection) {
+          html += row("Detection source", "Bilibili collection");
+          if (course.collection_title)
+            html += row("Collection", course.collection_title);
+          if (course.collection_size)
+            html += row("Collection size", course.collection_size + " videos");
+          if (course.series_name)
+            html += row("Detected series", course.series_name);
+          if (course.matching_rule)
+            html += row("Grouping evidence", course.matching_rule);
+        } else if (course.source === "bilibili_parts") {
+          html += row("Detection source", "Bilibili multipart video");
+        }
+        if (course.part_count)
+          html += row(
+            "Series length",
+            course.part_count +
+              (collection ? " episodes · " : " parts · ") +
+              seriesDuration(course.total_duration_seconds),
+          );
+        if (course.reason) html += row("Series check", course.reason);
+        else if (course.status)
+          html += row(
+            "Course classification",
+            course.status.replaceAll("_", " ") +
+              " · " +
+              course.confidence +
+              " confidence. " +
+              course.rationale,
+          );
       }
     }
     html +=
-      '<tr><th scope="row">Final score</th><td>' +
-      num(adjustment.final_score) +
-      " / 100</td></tr></tbody></table>";
+      "</tbody><tfoot>" +
+      row("Final score", num(adjustment.final_score) + " / 100") +
+      "</tfoot></table>";
   }
   const diversity = item.selection_diversity;
   if (diversity?.version === 2) {

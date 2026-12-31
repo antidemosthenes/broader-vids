@@ -10,6 +10,7 @@ from broader_vids.cli import main
 from broader_vids.creators import status
 from broader_vids.identity import identify
 from broader_vids.learning.service import LEARNING_LOCK
+from broader_vids.learning.presets import starter_preferences
 from broader_vids.learning.transfer import export_preferences, import_preferences
 from broader_vids.preferences import get_profile, set_profile, update_tag_rule
 from broader_vids.recommendations.originality import provenance
@@ -41,7 +42,8 @@ class TagRuleTests(unittest.TestCase):
             with closing(Store(directory)) as store:
                 set_profile(store, ["math"])
                 update_tag_rule(store, "bilibili", "易语言")
-                bundle = export_preferences(store)
+                bundle = starter_preferences()
+                self.assertEqual(bundle["version"], 4)
                 original = copy.deepcopy(get_profile(store))
                 rules = status(store)["tags"]["bilibili"]
                 self.assertIn(
@@ -63,9 +65,11 @@ class TagRuleTests(unittest.TestCase):
                 self.assertEqual(get_profile(store), removed)
                 import_preferences(store, bundle)
                 set_profile(store, ["physics"])
-                exported = json.dumps(export_preferences(store), ensure_ascii=False)
-                self.assertNotIn("disabled_builtin_tags", exported)
-                self.assertNotIn("易语言", exported)
+                exported = export_preferences(store)["preferences"]
+                self.assertEqual(
+                    exported["disabled_builtin_tags"]["bilibili"], ["视频翻译"]
+                )
+                self.assertEqual(exported["excluded_tags"]["bilibili"], ["易语言"])
             with closing(Store(directory)) as store:
                 self.assertFalse(provenance(item, get_profile(store))["excluded"])
                 self.assertFalse(

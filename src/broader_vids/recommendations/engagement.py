@@ -4,11 +4,17 @@ import re
 
 from broader_vids.http import AccessPaused, TransientRequestError
 from broader_vids.parsing import embedded_json, walk
+from broader_vids.recommendations.collection_series import (
+    COLLECTION_SERIES_POLICY,
+    collection_snapshot,
+)
+from broader_vids.recommendations.series import SERIES_DURATION_LIMIT
 from broader_vids.storage import utc_now
 
 
 METRICS = {"youtube": ("likes",), "bilibili": ("likes", "coins", "favorites")}
 BASELINES = {"likes": 0.03, "coins": 0.01, "favorites": 0.02}
+BILIBILI_METADATA_VERSION = 7
 
 
 def integer(value):
@@ -33,14 +39,17 @@ def fresh(snapshot, max_hours=24):
         return False
 
 
-def metadata_fresh(snapshot, platform):
-    return fresh(snapshot) and (
-        platform != "bilibili"
-        or (
-            snapshot.get("metadata_version") == 2
-            and snapshot.get("provenance_status") == "complete"
-        )
-    )
+def metadata_fresh(snapshot, platform, ranking_policy_version=1):
+    if not fresh(snapshot):
+        return False
+    if platform != "bilibili":
+        return True
+    if snapshot.get("provenance_status") != "complete":
+        return False
+    version = snapshot.get("metadata_version")
+    if ranking_policy_version >= COLLECTION_SERIES_POLICY:
+        return version == BILIBILI_METADATA_VERSION and "collection" in snapshot
+    return type(version) is int and 2 <= version <= BILIBILI_METADATA_VERSION
 
 
 class YouTubeMetadataError(AccessPaused):
@@ -275,6 +284,8 @@ def parse_bilibili(value, identifier):
         or not all(isinstance(p, dict) for p in pages)
     ):
         raise AccessPaused("Bilibili count metadata has an unrecognized schema.")
+    archive_duration = sum(integer(page.get("duration")) or 0 for page in pages)
+    long_archive = len(pages) >= 2 and archive_duration > SERIES_DURATION_LIMIT
     return {
         "creator_id": str(owner.get("mid") or "") or None,
         "creator_name": owner.get("name", ""),
@@ -286,7 +297,10 @@ def parse_bilibili(value, identifier):
         "identity_verified": True,
         "duration_seconds": None,
         "published_at": data.get("pubdate"),
-        "metadata_version": 2,
+        "metadata_version": BILIBILI_METADATA_VERSION,
+        "collection": None
+        if long_archive
+        else collection_snapshot(data, archive_duration),
         "title": data.get("title", ""),
         "description": data.get("desc", ""),
         "declared_part_count": data.get("videos"),

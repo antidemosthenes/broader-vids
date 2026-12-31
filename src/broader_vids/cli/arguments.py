@@ -261,12 +261,12 @@ def parser():
     profile_commands.add_parser("show")
     profile_export = profile_commands.add_parser(
         "export",
-        help="Export learned preferences, watched video IDs, and manual creator exclusions",
+        help="Export learned preferences, watched video IDs, manual creator exclusions and tag settings",
     )
     profile_export.add_argument("file", help="Destination JSON file")
     profile_export.add_argument("--overwrite", action="store_true")
     profile_import = profile_commands.add_parser(
-        "import", help="Preview or replace learned parameters and interests"
+        "import", help="Preview or import learned preferences, interests and exclusions"
     )
     profile_import.add_argument("file", help="Preference JSON file")
     profile_import.add_argument(

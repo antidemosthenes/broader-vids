@@ -4,7 +4,7 @@ import json
 
 from broader_vids.identity import identify
 from broader_vids.storage import utc_now
-from broader_vids.tag_rules import BUILTIN_TAGS, normalize_tag
+from broader_vids.tag_rules import BUILTIN_TAGS, MAX_TAG_LENGTH, normalize_tag
 
 
 ALIASES = {
@@ -95,7 +95,7 @@ def update_tag_rule(store, platform, tag, *, remove=False):
     if (
         platform not in ("youtube", "bilibili")
         or not isinstance(tag, str)
-        or not 1 <= len(tag.strip()) <= 120
+        or not 1 <= len(tag.strip()) <= MAX_TAG_LENGTH
     ):
         raise ValueError("A tag rule requires a platform and bounded tag name.")
     tag = tag.strip()

@@ -148,8 +148,8 @@ class DurationRankingTests(unittest.TestCase):
             ],
         }
         for status, confidence, deduction in (
-            ("recorded_course", "high", 10),
-            ("recorded_course", "medium", 10),
+            ("recorded_course", "high", 25),
+            ("recorded_course", "medium", 25),
             ("recorded_course", "low", 0),
             ("other", "high", 0),
             ("unknown", "low", 0),
@@ -170,7 +170,7 @@ class DurationRankingTests(unittest.TestCase):
                 adjustment = selected["ranking_adjustments"]
                 self.assertEqual(adjustment["course_series_penalty"], deduction)
                 self.assertEqual(adjustment["course_series"]["part_count"], 2)
-                self.assertEqual(selected["score"], 50.4545 - deduction)
+                self.assertEqual(selected["score"], round(50.4545 - deduction, 4))
                 self.assertEqual(selected["components"]["quality"], 80)
         classification = {
             "status": "recorded_course",
@@ -202,7 +202,7 @@ class DurationRankingTests(unittest.TestCase):
             exact_boundary["ranking_adjustments"]["course_series_penalty"], 0
         )
         engagement["pages"][1]["duration"] = 10000
-        for before, expected in ((73.25, 33.7045), (4, 0)):
+        for before, expected in ((73.25, 18.7045), (4, 0)):
             with (
                 self.subTest(learned_score=before),
                 patch("broader_vids.learning.features.capture", return_value={}),

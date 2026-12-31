@@ -205,6 +205,7 @@ class ReleaseAutomationTests(unittest.TestCase):
         workflow = yaml.safe_load(
             (release_ci.ROOT / ".github/workflows/release.yml").read_text()
         )
+        self.assertIn("!cancelled()", workflow["jobs"]["prepare"]["if"])
         for name in ("publish", "github-release"):
             condition = workflow["jobs"][name]["if"]
             self.assertIn("!cancelled()", condition)
@@ -492,10 +493,15 @@ class ReleaseAutomationTests(unittest.TestCase):
         commands = [
             step.get("run", "") for step in workflow["jobs"]["quick-checks"]["steps"]
         ]
-        self.assertTrue(any("test_youtube_api.py" in command for command in commands))
-        self.assertTrue(
-            any("test_downloader_updates.py" in command for command in commands)
-        )
+        for test_file in (
+            "test_youtube_api.py",
+            "test_downloader_updates.py",
+            "test_collection_series.py",
+            "test_interest_alignment.py",
+            "test_duration_ranking.py",
+            "test_dashboard_rounds.py",
+        ):
+            self.assertIn(test_file, "\n".join(commands))
         for file in ("ci.yml", "release.yml"):
             workflow = yaml.safe_load(
                 (release_ci.ROOT / ".github/workflows" / file).read_text(

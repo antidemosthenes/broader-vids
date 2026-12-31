@@ -40,17 +40,38 @@ PAGE = (
 )
 
 
+def _dashboard_item(item):
+    """Keep the score explanation and omit raw metadata and collection member lists."""
+    result = {key: value for key, value in item.items() if key != "engagement"}
+    adjustments = item.get("ranking_adjustments") or {}
+    series = adjustments.get("course_series")
+    if series and "member_ids" in series:
+        result["ranking_adjustments"] = {
+            **adjustments,
+            "course_series": {
+                key: value for key, value in series.items() if key != "member_ids"
+            },
+        }
+    return result
+
+
 def score_details(store, item):
-    result = dict(item)
+    result = _dashboard_item(item)
     evidence = item.get("quality_evidence", {})
     result["quality_breakdown"] = None
     if not evidence.get("evidence_run"):
         return result
     try:
-        run = store.get(evidence["evidence_run"])
+        store.validate_id(evidence["evidence_run"])
     except ValueError:
         return result
-    assessment = run["state"].get("assessments", {}).get(evidence.get("mode"), {})
+    row = store.db.execute(
+        "SELECT json_extract(state, '$.assessments') FROM runs WHERE id=?",
+        (evidence["evidence_run"],),
+    ).fetchone()
+    if not row or not row[0]:
+        return result
+    assessment = json.loads(row[0]).get(evidence.get("mode"), {})
     card = assessment.get("card", {})
     if not card or assessment.get("overall_quality") != evidence.get("quality"):
         return result
@@ -70,6 +91,38 @@ def score_details(store, item):
     return result
 
 
+def _dashboard_run(store, identifier):
+    """Read the visible slate and progress without loading the collection and candidate buffers."""
+    row = store.db.execute(
+        """SELECT status, settings,
+                  json_extract(state, '$.published_at') AS published_at,
+                  json_extract(state, CASE WHEN json_array_length(state, '$.selected') > 0
+                                           THEN '$.selected' ELSE '$.preview' END) AS slate,
+                  json_extract(state, '$.evidence') AS evidence,
+                  json_array_length(state, '$.shortlist') AS inspection,
+                  json_array_length(state, '$.issues') AS issues
+           FROM runs WHERE id=?""",
+        (identifier,),
+    ).fetchone()
+    settings = json.loads(row["settings"])
+    evidence = json.loads(row["evidence"] or "{}").values()
+    return {
+        "id": identifier,
+        "status": row["status"],
+        "provisional": not bool(row["published_at"]),
+        "selected": json.loads(row["slate"] or "[]"),
+        "weights": settings.get("weights", {}),
+        "assessed": sum(v.get("quality") is not None for v in evidence),
+        "processed": sum(
+            v.get("quality") is not None or v.get("status") == "unavailable"
+            for v in evidence
+        ),
+        "inspection": row["inspection"] or inspection_limit(settings),
+        "unavailable": sum(v.get("status") == "unavailable" for v in evidence),
+        "issues": row["issues"],
+    }
+
+
 def dashboard_state(store):
     from broader_vids.notifications import active_topic
     from broader_vids.learning.feedback import (
@@ -84,7 +137,7 @@ def dashboard_state(store):
 
     runs = {}
     profile = get_profile(store)
-    current = []
+    current = {}
     visible = {
         r[0]
         for r in store.db.execute(
@@ -94,14 +147,9 @@ def dashboard_state(store):
     for platform in ("youtube", "bilibili"):
         identifier = current_recommendation_id(store, platform)
         if identifier:
-            run = store.get(identifier)
-            current.append(run)
-            visible.update(
-                i["canonical_id"]
-                for i in (
-                    run["state"].get("selected") or run["state"].get("preview", [])
-                )
-            )
+            run = runs[platform] = _dashboard_run(store, identifier)
+            current.update({item["canonical_id"]: item for item in run["selected"]})
+    visible.update(current)
     identifiers = list(visible)
     annotations = latest_annotations(store, identifiers)
     snapshots = {
@@ -113,44 +161,19 @@ def dashboard_state(store):
             identifiers,
         )
     }
-    for run in current:
-        if run["settings"].get("kind") == "recommendation":
-            state = run["state"]
-            entry = {
-                "id": run["id"],
-                "status": run["status"],
-                "provisional": not bool(state.get("published_at")),
-                "selected": [
-                    {
-                        **score_details(store, item),
-                        "originality_evidence": provenance(
-                            {
-                                **item,
-                                "engagement": snapshots.get(
-                                    item["canonical_id"], item.get("engagement", {})
-                                ),
-                            },
-                            profile,
-                        ),
-                    }
-                    for item in (state.get("selected") or state.get("preview", []))
-                ],
-                "weights": run["settings"].get("weights", {}),
-                "assessed": sum(
-                    v.get("quality") is not None for v in state["evidence"].values()
-                ),
-                "processed": sum(
-                    v.get("quality") is not None or v.get("status") == "unavailable"
-                    for v in state["evidence"].values()
-                ),
-                "inspection": len(state.get("shortlist", []))
-                or inspection_limit(run["settings"]),
-                "unavailable": sum(
-                    v.get("status") == "unavailable" for v in state["evidence"].values()
-                ),
-                "issues": len(state["issues"]),
-            }
-            runs[run["platform"]] = entry
+    for run in runs.values():
+        for index, item in enumerate(run["selected"]):
+            entry = score_details(store, item)
+            entry["originality_evidence"] = provenance(
+                {
+                    **item,
+                    "engagement": snapshots.get(
+                        item["canonical_id"], item.get("engagement", {})
+                    ),
+                },
+                profile,
+            )
+            run["selected"][index] = entry
     states = video_states(store, identifiers=identifiers)
     structured = details(store, identifiers)
     creator_values = video_creators(
@@ -161,15 +184,7 @@ def dashboard_state(store):
     )
     creator_rules_index = checkbox_index(exclusions)
     items = {key: value["payload"] for key, value in states.items()}
-    items.update(
-        {
-            item["canonical_id"]: item
-            for run in current
-            for item in (
-                run["state"].get("selected") or run["state"].get("preview", [])
-            )
-        }
-    )
+    items.update(current)
     contexts = {
         item["canonical_id"]: context_from_features(
             apply_annotation(capture(item), annotations.get(item["canonical_id"]))
@@ -179,7 +194,9 @@ def dashboard_state(store):
     restore_cleared_topics(store, contexts, structured)
     pending = {
         p: [
-            v["payload"] for v in states.values() if v["pending"] and v["platform"] == p
+            _dashboard_item(v["payload"])
+            for v in states.values()
+            if v["pending"] and v["platform"] == p
         ]
         for p in ("youtube", "bilibili")
     }

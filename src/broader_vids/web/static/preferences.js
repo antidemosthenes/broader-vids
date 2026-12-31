@@ -136,6 +136,8 @@ export function createPreferences({
     preview = value;
     const summary = find("summary");
     summary.replaceChildren();
+    const counts = ({ youtube, bilibili }) =>
+      `${youtube.toLocaleString()} YouTube, ${bilibili.toLocaleString()} Bilibili`;
     for (const [label, content] of [
       ["Interests", value.interests.join(", ") || "None"],
       ["Model parameters", value.model_parameters.toLocaleString()],
@@ -148,12 +150,30 @@ export function createPreferences({
       ["Exploration topics", value.exploration_nodes.toLocaleString()],
       [
         "Watched video IDs",
-        `${value.watched_videos.toLocaleString()} (${value.watched_by_platform.youtube.toLocaleString()} YouTube, ${value.watched_by_platform.bilibili.toLocaleString()} Bilibili)`,
+        `${value.watched_videos.toLocaleString()} (${counts(value.watched_by_platform)})`,
       ],
       [
         "Manual creator exclusions",
-        `${(value.creator_exclusions ?? 0).toLocaleString()} (${(value.creator_exclusions_by_platform?.youtube ?? 0).toLocaleString()} YouTube, ${(value.creator_exclusions_by_platform?.bilibili ?? 0).toLocaleString()} Bilibili); replaces local manual lists`,
+        `${value.creator_exclusions.toLocaleString()} (${counts(value.creator_exclusions_by_platform)})`,
       ],
+      ...(value.tag_rules_mode === "replace"
+        ? [
+            ["Manually excluded tags", counts(value.excluded_tags_by_platform)],
+            [
+              "Disabled built-in tags",
+              counts(value.disabled_builtin_tags_by_platform),
+            ],
+            [
+              "Tag settings",
+              "Replace local rules. Empty lists clear existing settings.",
+            ],
+          ]
+        : [
+            [
+              "Tag settings",
+              "Keep local rules. This file has no tag settings.",
+            ],
+          ]),
     ]) {
       const term = document.createElement("dt"),
         detail = document.createElement("dd");
@@ -282,7 +302,11 @@ export function createPreferences({
         creatorsByPlatform = result.creator_exclusions_by_platform || {},
         creatorNoun = creatorExclusions === 1 ? "exclusion" : "exclusions";
       const creatorResult = `Manual creator lists replaced with ${creatorExclusions.toLocaleString()} ${creatorNoun} (${(creatorsByPlatform.youtube ?? 0).toLocaleString()} YouTube, ${(creatorsByPlatform.bilibili ?? 0).toLocaleString()} Bilibili).`;
-      status.textContent = `Preferences imported. Restored watched status for ${result.watched_videos.toLocaleString()} video IDs. ${creatorResult} Recovery file: ${result.backup_path}`;
+      const tagResult =
+        result.tag_rules_mode === "replace"
+          ? "Tag settings restored from the file."
+          : "Local tag settings kept.";
+      status.textContent = `Preferences imported. Restored watched status for ${result.watched_videos.toLocaleString()} video IDs. ${creatorResult} ${tagResult} Recovery file: ${result.backup_path}`;
       return input;
     });
   };

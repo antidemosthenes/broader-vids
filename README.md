@@ -89,6 +89,12 @@ Broader Vids imports your account blacklist after sign-in checks and before new 
 
 The Node launcher manages a versioned local Python engine, which stores profile data locally and serves the dashboard.
 
-Read the [workflow](docs/WORKFLOW.md) for recommendation steps. Read the [scoring guide](docs/SCORING.md) for ranking and learning. The [reference](docs/REFERENCE.md) covers commands, troubleshooting, updates, and maintenance. The [architecture guide](docs/ARCHITECTURE.md) describes the launcher, engine, and local storage.
+| Task | Guide |
+| --- | --- |
+| Follow a recommendation round | [Workflow](docs/WORKFLOW.md) · [Pool limits](docs/WORKFLOW.md#pool-limits) · [Recovery](docs/WORKFLOW.md#recovery) |
+| Explain a score | [Eligibility](docs/SCORING.md#eligibility) · [Deductions](docs/SCORING.md#score-deductions) · [Course series](docs/SCORING.md#course-series) · [Selection order](docs/SCORING.md#selection-order) |
+| Interpret feedback | [Ratings](docs/WORKFLOW.md#feedback) · [Learning](docs/SCORING.md#structured-feedback) · [Calibration](docs/SCORING.md#calibration-and-evaluation) |
+| Find a command or repair a failure | [Terminal reference](docs/REFERENCE.md) · [Access and retries](docs/REFERENCE.md#failure-recovery-and-progress) |
+| Locate the implementation | [Processing flow](docs/ARCHITECTURE.md#processing-flow) · [Modules](docs/ARCHITECTURE.md#module-responsibilities) · [Data storage](docs/ARCHITECTURE.md#data-storage) |
 
 License: [MIT](LICENSE).

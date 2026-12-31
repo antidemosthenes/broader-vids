@@ -112,15 +112,17 @@ def dashboard_fixture(*, provisional=False):
                             "final_score": 80,
                         }
                         if index == 3:
+                            item["score"] = 65
                             item["selection_diversity"] = {
                                 "version": 2,
                                 "overlap_count": 1,
                                 "selection_cost": 8,
-                                "selection_priority": 72,
+                                "selection_priority": 57,
                             }
                             item["ranking_adjustments"].update(
                                 score_before_duration_penalty=100,
-                                course_series_penalty=10,
+                                course_series_penalty=25,
+                                final_score=65,
                                 course_series={
                                     "part_count": 20,
                                     "total_duration_seconds": 93600,
@@ -131,6 +133,25 @@ def dashboard_fixture(*, provisional=False):
                                 portrait_video_penalty=5,
                                 video_dimensions={"width": 360, "height": 640},
                             )
+                        if platform == "bilibili":
+                            adjustment = item["ranking_adjustments"]
+                            if index == 3:
+                                adjustment["course_series"].update(
+                                    source="bilibili_collection",
+                                    collection_title="Physics <lectures>",
+                                    total_duration_seconds=18001,
+                                    collection_size=36,
+                                    series_name="Quantum mechanics",
+                                    matching_rule="Matching course name and sequence",
+                                )
+                            else:
+                                adjustment.update(
+                                    course_series_penalty=0,
+                                    course_series={
+                                        "source": "bilibili_collection",
+                                        "reason": "No clear shared title or episode sequence for this course.",
+                                    },
+                                )
                     items.append(item)
                     if not provisional:
                         store.db.execute(
@@ -525,6 +546,39 @@ class DashboardFeedbackTests(unittest.TestCase):
             )
             expect(page.get_by_role("tabpanel", name="Creators")).to_be_visible()
 
+    def test_collection_series_details_and_skipped_group(self):
+        with dashboard_fixture() as (page, _):
+            page.get_by_role("tab", name="Bilibili", exact=True).click()
+            details = page.locator("#details-dialog")
+            for index, labels in (
+                (
+                    2,
+                    [
+                        "Physics <lectures>",
+                        "36 videos",
+                        "Quantum mechanics",
+                        "20 episodes · 5 h 1 s",
+                    ],
+                ),
+                (
+                    3,
+                    [
+                        "0 points",
+                        "No clear shared title or episode sequence for this course.",
+                    ],
+                ),
+            ):
+                page.locator(".video-row").nth(index).get_by_role(
+                    "button", name="Rate", exact=True
+                ).click()
+                page.get_by_role("button", name="Score details", exact=True).click()
+                body = details.locator("#details-body")
+                self.assertEqual(body.evaluate("node => node.scrollTop"), 0)
+                for label in labels:
+                    expect(details.get_by_text(label, exact=True)).to_be_visible()
+                body.evaluate("node => node.scrollTop = node.scrollHeight")
+                page.keyboard.press("Escape")
+
     def test_mobile_dialog_details_keyboard_and_layout(self):
         with dashboard_fixture() as (page, _):
             page.emulate_media(reduced_motion="no-preference")
@@ -571,22 +625,22 @@ class DashboardFeedbackTests(unittest.TestCase):
             ).to_be_visible()
             expect(
                 page.locator("#details-dialog").get_by_role(
-                    "row", name="Course series deduction −10.00 points", exact=True
+                    "row", name="Course series deduction −25.00 points", exact=True
                 )
             ).to_be_visible()
             expect(
                 page.locator("#details-dialog").get_by_role(
-                    "row", name="Series length 20 parts · 26.00 hours", exact=True
+                    "row", name="Series length 20 parts · 26 h", exact=True
                 )
             ).to_be_visible()
             expect(
                 page.locator("#details-dialog").get_by_role(
-                    "row", name="Final score 80.00 / 100", exact=True
+                    "row", name="Final score 65.00 / 100", exact=True
                 )
             ).to_be_visible()
             expect(
                 page.locator("#details-dialog").get_by_role(
-                    "row", name="Selection priority 72.00", exact=True
+                    "row", name="Selection priority 57.00", exact=True
                 )
             ).to_be_visible()
             page.keyboard.press("Escape")

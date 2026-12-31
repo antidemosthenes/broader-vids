@@ -951,11 +951,8 @@ function main(args = process.argv.slice(2)) {
       error.data_directory = root;
       throw error;
     }
-    const engineArgs = [
-      ...args.slice(0, index),
-      ...(selectedHost.explicit ? ["--host", host] : []),
-      ...args.slice(index),
-    ];
+    const engineArgs = index < 0 ? [] : args.slice(index);
+    if (selectedHost.explicit) engineArgs.unshift("--host", host);
     return invoke(
       executable,
       ["-m", "broader_vids", "--data-dir", root, ...engineArgs],

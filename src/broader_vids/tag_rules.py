@@ -2,6 +2,7 @@ import unicodedata
 
 
 BUILTIN_TAGS = {"bilibili": ("视频翻译",)}
+MAX_TAG_LENGTH = 120
 
 
 def normalize_tag(value):

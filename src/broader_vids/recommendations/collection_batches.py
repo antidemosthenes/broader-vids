@@ -215,7 +215,9 @@ def collect_batches(
         if local_rejection(item) is not None:
             return False
         snapshot = cached.get(item["canonical_id"])
-        return not snapshot or not metadata_fresh(snapshot, run["platform"])
+        return not snapshot or not metadata_fresh(
+            snapshot, run["platform"], ranking_policy
+        )
 
     def snapshot_for(item):
         key = item["canonical_id"]
@@ -224,7 +226,7 @@ def collect_batches(
                 raise MetadataUnavailable("Video unavailable from YouTube Data API.")
             return cached[key]
         snapshot = cached.pop(key, None)
-        if snapshot and metadata_fresh(snapshot, run["platform"]):
+        if snapshot and metadata_fresh(snapshot, run["platform"], ranking_policy):
             return snapshot
         snapshot = snapshots.get(item, save)
         with store.db:
