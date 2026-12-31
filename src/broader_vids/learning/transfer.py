@@ -16,9 +16,13 @@ from broader_vids.learning.posterior import portable_model
 from broader_vids.policy import Policy
 from broader_vids.preferences import ALIASES, canonical_identity, platform_lock
 from broader_vids.storage import utc_now
+from broader_vids.tag_rules import BUILTIN_TAGS, MAX_TAG_LENGTH, normalize_tag
 
 
 FORMAT = "broader-vids.preferences"
+FORMAT_VERSION = 5
+TAG_FIELDS = ("excluded_tags", "disabled_builtin_tags")
+PLATFORMS = ("youtube", "bilibili")
 MAX_BYTES = 8 * 1024 * 1024
 MAX_PARAMETERS = 384
 MAX_WATCHED_VIDEOS = 100_000
@@ -116,6 +120,39 @@ def _validate_model(model):
     cholesky(matrix)
 
 
+def _tag_preferences(profile):
+    return {
+        field: {
+            platform: profile.get(field, {}).get(platform, []) for platform in PLATFORMS
+        }
+        for field in TAG_FIELDS
+    }
+
+
+def _validate_tags(preferences):
+    for field in TAG_FIELDS:
+        _keys(preferences[field], PLATFORMS, field)
+        for platform, tags in preferences[field].items():
+            if not isinstance(tags, list):
+                raise ValueError("Tag preferences require a list for each platform.")
+            builtin = {normalize_tag(tag) for tag in BUILTIN_TAGS.get(platform, ())}
+            seen = set()
+            for tag in tags:
+                check_work()
+                if not _label(tag, MAX_TAG_LENGTH):
+                    raise ValueError(
+                        "Tag preferences require nonempty, trimmed tag names."
+                    )
+                key = normalize_tag(tag)
+                if key in seen:
+                    raise ValueError("Tag preferences contain a duplicate tag.")
+                if field == "disabled_builtin_tags" and key not in builtin:
+                    raise ValueError("Only built-in tags can be disabled.")
+                if field == "excluded_tags" and key in builtin:
+                    raise ValueError("Manual tag lists cannot include built-in tags.")
+                seen.add(key)
+
+
 def validate_bundle(bundle):
     check_work()
     from broader_vids.learning.service import MODEL_VERSION
@@ -123,10 +160,10 @@ def validate_bundle(bundle):
     if (
         not isinstance(bundle, dict)
         or type(bundle.get("version")) is not int
-        or bundle["version"] != 4
+        or bundle["version"] not in (4, FORMAT_VERSION)
     ):
         raise ValueError(
-            "Only preference format 4 is supported. Use a current Broader Vids export."
+            "Only preference formats 4 and 5 are supported. Use a current Broader Vids export."
         )
     _keys(
         bundle,
@@ -149,8 +186,6 @@ def validate_bundle(bundle):
     )
     if (
         bundle["format"] != FORMAT
-        or type(bundle["version"]) is not int
-        or bundle["version"] != 4
         or type(bundle["model_version"]) is not int
         or bundle["model_version"] != MODEL_VERSION
         or type(bundle["feature_version"]) is not int
@@ -185,7 +220,7 @@ def validate_bundle(bundle):
     from broader_vids.creators import creator_id
 
     rules = bundle["creator_exclusions"]
-    _keys(rules, ("youtube", "bilibili"), "Creator exclusions")
+    _keys(rules, PLATFORMS, "Creator exclusions")
     total = 0
     for platform, entries in rules.items():
         if not isinstance(entries, list):
@@ -210,8 +245,13 @@ def validate_bundle(bundle):
                     "Creator exclusions require distinct stable IDs and bounded display names."
                 )
             seen_creators.add(identifier)
-    _keys(bundle["preferences"], ("interests",), "Preferences")
-    interests = bundle["preferences"]["interests"]
+    preferences = bundle["preferences"]
+    if bundle["version"] == 4:
+        _keys(preferences, ("interests",), "Preferences")
+    else:
+        _keys(preferences, ("interests", *TAG_FIELDS), "Preferences")
+        _validate_tags(preferences)
+    interests = preferences["interests"]
     if (
         not isinstance(interests, list)
         or len(interests) > 40
@@ -408,7 +448,7 @@ def _replace_creators(store, rules, timestamp, *, current):
     if all(
         {entry["creator_id"]: entry["name"] for entry in current[platform]}
         == {entry["creator_id"]: entry["name"] for entry in rules[platform]}
-        for platform in ("youtube", "bilibili")
+        for platform in PLATFORMS
     ):
         return
 
@@ -499,13 +539,16 @@ def _bundle(
         }
         value = {
             "format": FORMAT,
-            "version": 4,
+            "version": FORMAT_VERSION,
             "model_version": MODEL_VERSION,
             "feature_version": FEATURE_VERSION,
             "policy": _policy(),
             "created_at": utc_now(),
             "engine_version": __version__,
-            "preferences": {"interests": data["profile"]["interests"]},
+            "preferences": {
+                "interests": data["profile"]["interests"],
+                **_tag_preferences(data["profile"]),
+            },
             "parameters": parameters,
             "watched_video_ids": list(watched_video_ids),
         }
@@ -569,15 +612,24 @@ def write_export(path, bundle, *, overwrite=False):
     return destination
 
 
-def _creator_summary(bundle):
-    rules = bundle.get("creator_exclusions", {})
+def _exclusion_summary(bundle):
+    preferences = bundle["preferences"]
     counts = {
-        platform: len(rules.get(platform, [])) for platform in ("youtube", "bilibili")
+        platform: len(entries)
+        for platform, entries in bundle["creator_exclusions"].items()
     }
     return {
         "creator_exclusions_mode": "replace",
         "creator_exclusions": sum(counts.values()),
         "creator_exclusions_by_platform": counts,
+        "tag_rules_mode": "replace" if "excluded_tags" in preferences else "preserve",
+        **{
+            field + "_by_platform": {
+                platform: len(tags) for platform, tags in preferences[field].items()
+            }
+            for field in TAG_FIELDS
+            if field in preferences
+        },
     }
 
 
@@ -605,12 +657,12 @@ def preview_import(store, bundle, *, _validated=False):
             platform: sum(
                 key.startswith(platform + ":") for key in bundle["watched_video_ids"]
             )
-            for platform in ("youtube", "bilibili")
+            for platform in PLATFORMS
         },
         "exploration_nodes": len(
             bundle.get("exploration_summary", {}).get("nodes", [])
         ),
-        **_creator_summary(bundle),
+        **_exclusion_summary(bundle),
     }
 
 
@@ -658,15 +710,19 @@ def import_preferences(store, bundle, *, expected_revision=None, _validated=Fals
         try:
             previous = data["profile"]
             payload = {k: v for k, v in previous.items() if k != "revision"}
-            interests = bundle["preferences"]["interests"]
+            preferences = bundle["preferences"]
+            changed = previous["interests"] != preferences["interests"]
+            if "excluded_tags" in preferences:
+                tags = {key: preferences[key] for key in TAG_FIELDS}
+                if tags != _tag_preferences(previous):
+                    payload.update(tags)
+                    changed = True
             payload.update(
-                interests=interests,
+                interests=preferences["interests"],
                 updated_at=utc_now(),
                 learning="explicit_onboarding_only",
             )
-            profile_revision = previous.get("revision", 0) + (
-                previous.get("revision", 0) == 0 or previous["interests"] != interests
-            )
+            profile_revision = max(1, previous["revision"] + changed)
             baseline = {
                 "id": identifier,
                 "parameters": bundle["parameters"],
@@ -688,7 +744,7 @@ def import_preferences(store, bundle, *, expected_revision=None, _validated=Fals
                 store.db.execute("BEGIN IMMEDIATE")
                 if _transfer_revision(store) != revision:
                     raise ValueError(
-                        "Feedback or creator rules changed during import. Preview the file again."
+                        "Feedback or preferences changed during import. Preview the file again."
                     )
                 store.db.execute(
                     "INSERT INTO user_profile VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",
@@ -759,5 +815,5 @@ def import_preferences(store, bundle, *, expected_revision=None, _validated=Fals
             "snapshot_id": model_id,
             "mode": "replace",
             "watched_videos": len(bundle["watched_video_ids"]),
-            **_creator_summary(bundle),
+            **_exclusion_summary(bundle),
         }

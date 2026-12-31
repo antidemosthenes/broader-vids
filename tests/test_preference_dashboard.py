@@ -8,6 +8,8 @@ import unittest
 from broader_vids.cli import main
 from broader_vids.learning.transfer import export_preferences
 from broader_vids.learning.feedback import save_detail
+from broader_vids.learning.presets import starter_preferences
+from broader_vids.preferences import update_tag_rule
 from broader_vids.storage import Store
 from test_dashboard_feedback import (
     dashboard_fixture,
@@ -36,6 +38,48 @@ class PreferenceCliTests(unittest.TestCase):
 
 @unittest.skipUnless(sync_playwright, "Playwright is not installed")
 class PreferenceDashboardTests(unittest.TestCase):
+    def test_tag_import_preview_and_fresh_dashboard_restore(self):
+        with dashboard_fixture() as (page, directory):
+            with closing(Store(directory)) as store:
+                update_tag_rule(store, "bilibili", "易语言")
+                update_tag_rule(store, "bilibili", "视频翻译", remove=True)
+            page.get_by_role("button", name="Preferences", exact=True).click()
+            with page.expect_download() as download:
+                page.locator("#preferences-export").click()
+            raw = Path(download.value.path()).read_bytes()
+
+        with dashboard_fixture() as (page, _):
+            page.get_by_role("button", name="Preferences", exact=True).click()
+            field = page.locator("#preferences-file")
+            expect(field).to_be_enabled()
+            summary = page.locator("#preferences-summary")
+            for contents, message in (
+                (json.dumps(starter_preferences()).encode(), "Keep local rules"),
+                (raw, "Replace local rules"),
+            ):
+                field.set_input_files(
+                    {
+                        "name": "profile.json",
+                        "mimeType": "application/json",
+                        "buffer": contents,
+                    }
+                )
+                expect(summary).to_contain_text(message)
+                expect(field).to_be_enabled()
+            expect(
+                summary.get_by_text("0 YouTube, 1 Bilibili", exact=True)
+            ).to_have_count(2)
+            page.locator("#preferences-import").click()
+            expect(page.locator("#preferences-status")).to_contain_text(
+                "Tag settings restored"
+            )
+            page.locator("#preferences-back").click()
+            page.get_by_role("button", name="Exclusions", exact=True).click()
+            page.get_by_role("tab", name="Bilibili", exact=True).click()
+            page.get_by_role("tab", name="Tags", exact=True).click()
+            expect(page.locator(".management-row")).to_have_count(1)
+            expect(page.locator(".management-row")).to_contain_text("易语言")
+
     def test_youtube_deep_link_and_key_actions_preserve_interest_drafts(self):
         from unittest.mock import patch
         from broader_vids.http import AccessPaused

@@ -217,12 +217,13 @@ uv run --no-sync broader-vids profile import 'C:\Broader Vids Data\preferences.j
 | File | `.json`, up to 8 MiB. Check format, model, features, checksum and uncertainty before changes. |
 | Export | Publish atomically. Require `--overwrite` for existing files. Reuse an exact cached model if available. |
 | Import | Preview by default. Pass the returned `source_path` to `--apply`. Windows can remove one copied escape before an underscore if the preceding folder is missing. |
-| [Transferred data](SCORING.md#transfer-of-learned-parameters) | Include parameters, uncertainty, interests, coverage, watched IDs and manual creator lists. Exclude credentials, media and dashboard settings. |
+| [Transferred data](SCORING.md#transfer-of-learned-parameters) | Include parameters, uncertainty, interests, coverage, watched IDs, manual creator lists and tag settings. Exclude credentials, media and dashboard settings. |
 | Coverage | Keep local parents. Adjust child depths. Reject conflicts or more than 1,024 merged nodes. Preserve age on repeated imports. |
 | Creator rules | Allow up to 10,000 stable platform IDs and names. Replace both manual lists. An empty list clears that platform's rules. |
-| Local records | Preserve lists, account blacklists, tags, ratings and watch states. Add imported watched IDs. Train only on new and edited ratings. |
+| Tag settings | Preview counts by platform. Format 5 replaces manual tag exclusions and disabled built-in tags. Format 4 preserves local rules. |
+| Local records | Preserve lists, account blacklists, ratings and watch states. Add imported watched IDs. Train only on new and edited ratings. |
 | Conflict | Prepare the model before writing. Stop if feedback changes. Preserve that feedback. |
-| Recovery | Import `backups/preferences-<identifier>.json` to restore parameters and manual lists. The backup includes watched IDs. It cannot reconstruct a list. |
+| Recovery | Import `backups/preferences-<identifier>.json` to restore parameters, manual creator lists and tag settings. The backup includes watched IDs. It cannot reconstruct a recommendation list. |
 
 ## Reset or remove profile data
 

@@ -119,6 +119,7 @@ A fresh profile starts with default priors. Editing interests preserves learned 
 4. Accept the preview's single underscore escape correction without another prompt. Report the recovery file.
 
 - Import replaces learned parameters and both manual creator lists. It merges watched IDs. Ratings and recommendation history stay local.
+- Check `tag_rules_mode` in the preview. For `replace`, report the counts by platform. Empty lists clear manual exclusions and enable built-in tags. For `preserve`, keep local tags.
 - For a missing file, show the attempted path as code. Ask for a valid path.
 - For an invalid file, explain the error. Repeat `import_path`.
 - For blocked access, retain the supplied path. Request host permission. Never substitute another file or source without user input.

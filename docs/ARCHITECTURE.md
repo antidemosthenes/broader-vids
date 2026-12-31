@@ -85,7 +85,7 @@ The package and the user profile have separate lifetimes.
 | `discovery/` | Discovery reports and request traces |
 | `access/bilibili/profile/` | Separate browser profile for Bilibili sign-in |
 | `runtimes/`, `wheels/` | External engine environments and cached wheels for the Node launcher |
-| `backups/` | Preference recovery files, including prior watched IDs and manual creator rules |
+| `backups/` | Preference recovery files, including prior watched IDs, manual creator rules and tag settings |
 | `access/youtube/api-key.dat` | YouTube key for the current Windows user and profile |
 
 ### State and consistency
@@ -108,7 +108,7 @@ The package and the user profile have separate lifetimes.
 2. Acquire both platform locks and the learning lock for import.
 3. Prepare the model and recovery file before the write transaction.
 4. Check the preview revision. Reject stale imports after concurrent changes.
-5. Commit parameters, manual creator lists, watched IDs and the feedback cutoff atomically.
+5. Commit parameters, manual creator lists, tag settings, watched IDs and the feedback cutoff atomically.
 6. Keep referenced models. Remove obsolete caches. Retain the recovery file if the commit result remains uncertain.
 
 - Failed imports remove unused backups. Export can reuse an exact model snapshot.

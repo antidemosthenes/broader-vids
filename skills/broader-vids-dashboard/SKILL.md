@@ -48,7 +48,7 @@ Dashboard access needs no recommendation preflight or completed onboarding. Do n
 | Review | Select **Recommendations** or optional **Calibration**. Save only explicit judgments. Opening the page creates no ratings. |
 | Feedback reminder | After **Open dashboard and stop**, end the request. Saving ratings never authorizes an automatic restart. |
 | Edit interests | Finish active work. Use **Preferences**. Preserve ratings and calibration. Request a new round after changes. |
-| Import or export | Save edits before export. Follow [preference transfer](../../docs/WORKFLOW.md#preference-transfer). Import replaces manual creator lists. Empty lists clear those rules. |
+| Import or export | Save edits before export. Follow [preference transfer](../../docs/WORKFLOW.md#preference-transfer). Import replaces manual creator lists. Check the preview for tag settings. Files without them preserve local rules. |
 | Delivery | Use **Preferences → Notifications** for the active topic, failures and retries. Send a test or repeat a published list only on request. |
 | Exclusions | Use **Exclusions → Bilibili → Tags** to remove or restore `视频翻译`. Manage imported bans on Bilibili. Sync preserves manual rules. |
 | Usage | Select **Token usage** and a round, including paused or failed work. Report measured shares and missing counts. Reading usage starts no model calls. |

@@ -248,7 +248,8 @@ Save interest edits before export. Preview the file before import. See [commands
 | Watched IDs | Add watched states. Preserve local states. |
 | Coverage | Transfer up to 1,024 nodes with counts and relative ages. |
 | Manual creator rules | Replace local lists. An empty list clears them. |
-| Tags and account blacklists | Keep local rules. |
+| Manual tag exclusions and disabled built-in tags | Replace each platform's lists. Empty lists clear manual exclusions and enable all built-in tags. Files without tag settings preserve local rules. |
+| Account blacklists | Keep local account rules. |
 | Titles, ratings, calibration and recommendation history | Keep these local. Earlier ratings stay visible. Only new or edited ratings update the imported model. |
 
 ## Inspect token usage

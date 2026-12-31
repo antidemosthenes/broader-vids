@@ -437,7 +437,7 @@ The category probabilities are $(1-a,\ a(1-b),\ ab)$.
 
 | Data | Representation or effect |
 | --- | --- |
-| Compatibility | Preference format 4, model 8, feature format 1. Reject incompatible files before profile changes. |
+| Compatibility | Export preference format 5. Accept formats 4 and 5 with model 8 and feature format 1. |
 | Starter | Keep interests, parameters and uncertainty. Clear watched IDs, creator exclusions and exploration progress. |
 | Logistic groups | Names, means and full covariance or precision. Aggregate sparse precision before export. Exclude observation rows. |
 | Categories | Dirichlet concentration parameters and aggregate counts |
@@ -445,7 +445,8 @@ The category probabilities are $(1-a,\ a(1-b),\ ab)$.
 | Quality | Both conditional models |
 | Coverage | Up to 1,024 nodes, relative ages and counts by platform and root. Merge counters by maximum. Missing counters start at zero. |
 | Watched IDs | Merge IDs without titles, ratings or chronology. |
-| Manual exclusions | Replace creator lists. Keep local tags and account blacklists. |
+| Creator exclusions | Replace manual creator lists. Keep account blacklists local. |
+| Tag settings | Format 5 replaces `preferences.excluded_tags` and `preferences.disabled_builtin_tags` for each platform. Format 4 and the starter preserve local tags. |
 | Local data | Preserve corrections, ratings and lists locally. Exclude test cohorts and validation claims from transfer. |
 
 ### Update the imported model

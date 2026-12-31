@@ -166,6 +166,51 @@ class PosteriorTransferTests(unittest.TestCase):
 
 
 class PreferenceTransferTests(unittest.TestCase):
+    def test_tags_restore_on_fresh_import_and_recovery(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            closing(Store(Path(root) / "source")) as source,
+            closing(Store(Path(root) / "target")) as target,
+        ):
+            set_profile(source, ["physics"])
+            update_tag_rule(source, "youtube", "Shorts")
+            update_tag_rule(source, "bilibili", "易语言")
+            update_tag_rule(source, "bilibili", "视频翻译", remove=True)
+            bundle = parse_bundle(json.dumps(export_preferences(source)))
+            preview = preview_import(target, bundle)
+            self.assertEqual(preview["tag_rules_mode"], "replace")
+            self.assertEqual(
+                preview["excluded_tags_by_platform"], {"youtube": 1, "bilibili": 1}
+            )
+            self.assertEqual(
+                preview["disabled_builtin_tags_by_platform"],
+                {"youtube": 0, "bilibili": 1},
+            )
+            import_preferences(target, bundle, expected_revision=preview["revision"])
+            profile = get_profile(target)
+            self.assertEqual(
+                profile["excluded_tags"],
+                {"youtube": ["Shorts"], "bilibili": ["易语言"]},
+            )
+            self.assertEqual(profile["disabled_builtin_tags"]["bilibili"], ["视频翻译"])
+            import_preferences(target, bundle)
+            self.assertEqual(get_profile(target)["revision"], profile["revision"])
+            update_tag_rule(source, "youtube", "shorts", remove=True)
+            update_tag_rule(source, "bilibili", "易语言", remove=True)
+            update_tag_rule(source, "bilibili", "视频翻译")
+            result = import_preferences(target, export_preferences(source))
+            cleared = get_profile(target)
+            self.assertEqual(cleared["revision"], profile["revision"] + 1)
+            self.assertEqual(cleared["excluded_tags"], {"youtube": [], "bilibili": []})
+            self.assertEqual(cleared["disabled_builtin_tags"]["bilibili"], [])
+            backup = parse_bundle(
+                Path(result["backup_path"]).read_text(encoding="utf-8")
+            )
+            import_preferences(target, backup)
+            self.assertEqual(
+                export_preferences(target)["preferences"], bundle["preferences"]
+            )
+
     def test_repeated_import_prunes_only_unreferenced_model_caches(self):
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -348,15 +393,16 @@ class PreferenceTransferTests(unittest.TestCase):
                 self.assertEqual(
                     creator_snapshot(target, "youtube")["excluded_ids"], []
                 )
-                self.assertEqual(
-                    get_profile(target)["excluded_tags"]["bilibili"], ["易语言"]
-                )
+                self.assertEqual(get_profile(target)["excluded_tags"]["bilibili"], [])
                 self.assertTrue(details(target))
                 self.assertEqual(source_data(target)["details"], [])
                 backup = parse_bundle(
                     Path(result["backup_path"]).read_text(encoding="utf-8")
                 )
                 self.assertNotIn("canonical_id", json.dumps(backup))
+                self.assertEqual(
+                    backup["preferences"]["excluded_tags"]["bilibili"], ["易语言"]
+                )
                 new = ensure_model(target)
                 self.assertEqual(
                     new["structured"]["video_levels"][example(3)["canonical_id"]],
@@ -399,7 +445,7 @@ class PreferenceTransferTests(unittest.TestCase):
                 set_exclusion(source, "bilibili", "3", True, "Manual overlap")
                 sync_blacklist(source, context=Browser({1: [3, 9]}, total=2))
                 bundle = parse_bundle(json.dumps(export_preferences(source)))
-                self.assertEqual(bundle["version"], 4)
+                self.assertEqual(bundle["version"], 5)
                 self.assertEqual(
                     bundle["creator_exclusions"]["bilibili"],
                     [{"creator_id": "3", "name": "Manual overlap"}],
@@ -462,7 +508,9 @@ class PreferenceTransferTests(unittest.TestCase):
                         {k: v for k, v in legacy.items() if k != "checksum"}
                     )
                     before = creator_snapshot(target, "bilibili")
-                    with self.assertRaisesRegex(ValueError, "Only preference format 4"):
+                    with self.assertRaisesRegex(
+                        ValueError, "Only preference formats 4 and 5"
+                    ):
                         parse_bundle(json.dumps(legacy))
                     self.assertEqual(creator_snapshot(target, "bilibili"), before)
                 empty = copy.deepcopy(bundle)
@@ -498,7 +546,7 @@ class PreferenceTransferTests(unittest.TestCase):
                 user_action(source, key, "watched")
                 user_action(source, bili, "watched")
                 bundle = parse_bundle(json.dumps(export_preferences(source)))
-                self.assertEqual(bundle["version"], 4)
+                self.assertEqual(bundle["version"], 5)
                 self.assertIn("exploration_summary", bundle)
                 self.assertEqual(set(bundle["watched_video_ids"]), {key, bili})
                 self.assertNotIn(example(2)["canonical_id"], json.dumps(bundle))
@@ -575,7 +623,7 @@ class PreferenceTransferTests(unittest.TestCase):
             legacy["checksum"] = digest(
                 {k: v for k, v in legacy.items() if k != "checksum"}
             )
-            with self.assertRaisesRegex(ValueError, "Only preference format 4"):
+            with self.assertRaisesRegex(ValueError, "Only preference formats 4 and 5"):
                 parse_bundle(json.dumps(legacy))
             self.assertEqual(export_preferences(store)["watched_video_ids"], [key])
             bundle["watched_video_ids"].append("bilibili:BV1Z6H56oEcQ:p2")
@@ -586,6 +634,8 @@ class PreferenceTransferTests(unittest.TestCase):
                 {k: v for k, v in bundle.items() if k != "checksum"}
             )
             set_exclusion(store, "bilibili", "456", True, "Keep this rule on rollback")
+            update_tag_rule(store, "bilibili", "视频翻译", remove=True)
+            original_profile = get_profile(store)
             before = preserved(store)
             baseline = source_data(store)["epoch"]["imported_baseline"]
             backups = sorted((store.root / "backups").glob("*.json"))
@@ -596,6 +646,7 @@ class PreferenceTransferTests(unittest.TestCase):
                     import_preferences(store, bundle)
             self.assertEqual(preserved(store), before)
             self.assertEqual(source_data(store)["epoch"]["imported_baseline"], baseline)
+            self.assertEqual(get_profile(store), original_profile)
             self.assertEqual(sorted((store.root / "backups").glob("*.json")), backups)
 
     def test_new_and_edited_feedback_learn_without_recounting_existing_rows(self):
@@ -694,6 +745,10 @@ class PreferenceTransferTests(unittest.TestCase):
             set_exclusion(store, "bilibili", "456", True, "New manual exclusion")
             with self.assertRaisesRegex(ValueError, "after the preview"):
                 import_preferences(store, bundle, expected_revision=revision)
+            revision = preview_import(store, bundle)["revision"]
+            update_tag_rule(store, "bilibili", "易语言")
+            with self.assertRaisesRegex(ValueError, "after the preview"):
+                import_preferences(store, bundle, expected_revision=revision)
             before = preserved(store)
             with patch(
                 "broader_vids.learning.service.train",
@@ -739,7 +794,7 @@ class PreferenceTransferTests(unittest.TestCase):
                 source.db.commit()
                 bundle = export_preferences(source)
                 serialized = json.dumps(bundle)
-                self.assertEqual(bundle["version"], 4)
+                self.assertEqual(bundle["version"], 5)
                 self.assertGreaterEqual(bundle["exploration_summary"]["sequence"], 1)
                 for private in ("queries", "ancestors", "domain_observations"):
                     self.assertNotIn(private, serialized)
@@ -862,6 +917,23 @@ class PreferenceTransferTests(unittest.TestCase):
                 lambda b: b.update(watched_video_ids=["unknown:123"]),
                 lambda b: b.update(watched_video_ids=["youtube:0000000001A"] * 100001),
                 lambda b: b.update(creator_exclusions=[]),
+                lambda b: b["preferences"].pop("disabled_builtin_tags"),
+                lambda b: b["preferences"]["excluded_tags"].pop("youtube"),
+                lambda b: b["preferences"]["excluded_tags"].update(other=[]),
+                lambda b: b["preferences"]["excluded_tags"].update(youtube="tag"),
+                lambda b: b["preferences"]["excluded_tags"].update(youtube=["Ａ", "a"]),
+                lambda b: b["preferences"]["excluded_tags"].update(
+                    bilibili=["视频翻译"]
+                ),
+                lambda b: b["preferences"]["excluded_tags"].update(
+                    bilibili=["x" * 121]
+                ),
+                lambda b: b["preferences"]["disabled_builtin_tags"].update(
+                    youtube=["视频翻译"]
+                ),
+                lambda b: b["preferences"]["disabled_builtin_tags"].update(
+                    bilibili=["other"]
+                ),
                 lambda b: b["creator_exclusions"].update(
                     youtube=[{"creator_id": "123", "name": "Invalid channel"}]
                 ),
