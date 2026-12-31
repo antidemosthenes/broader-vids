@@ -3,7 +3,11 @@ import html
 import json
 
 from broader_vids import youtube_api
-from broader_vids.discovery.sources import BilibiliDiscovery, YouTubeDiscovery
+from broader_vids.discovery.sources import (
+    BILIBILI_HOME,
+    BilibiliDiscovery,
+    YouTubeDiscovery,
+)
 from broader_vids.http import (
     AccessPaused,
     BudgetExhausted,
@@ -428,6 +432,8 @@ def execute_discovery(
                     changes = merge_page(
                         run, items, "home", {}, http.last_receipt, cursor
                     )
+                    if not items:
+                        state["pages"][-1]["home_status"] = "placeholders_only"
                 state["phase"] = "queries"
                 save(("discovery_bootstrap", {"platform": run["platform"]}))
             while state["index"] < len(state["plan"]):
@@ -580,6 +586,18 @@ def discovery_checks(store, run):
     required_creator = (
         "creator_archive" if run["platform"] == "youtube" else "creator_search"
     )
+    home_observed = run["platform"] != "bilibili" or "home" in sources
+    if not home_observed and state["pages"]:
+        page = state["pages"][0]
+        receipt = page.get("receipt") or {}
+        home_observed = (
+            page["source"] == "home"
+            and page.get("home_status") == "placeholders_only"
+            and page["returned"] == 0
+            and receipt.get("url") == BILIBILI_HOME
+            and receipt.get("transport") == "anonymous_http"
+            and receipts.get(receipt.get("request_id")) == receipt
+        )
     checks = {
         "at_least_100_observed_candidates": len(verified) >= 100,
         "50_distinct_shortlist_candidates": len(shortlist) == 50
@@ -587,7 +605,7 @@ def discovery_checks(store, run):
         "curated_search_and_creator_expansion": {"search", required_creator}.issubset(
             sources
         ),
-        "bilibili_home_observed": run["platform"] != "bilibili" or "home" in sources,
+        "bilibili_home_observed": home_observed,
         "all_discovery_intents_observed": {"intersection", "deep", "horizon"}.issubset(
             intents
         ),

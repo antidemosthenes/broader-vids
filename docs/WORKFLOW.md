@@ -82,6 +82,7 @@ The planner favors different subtopics and intersections. Discovery samples only
 | YouTube | English searches and channel uploads | Up to 40 results per page. Resolve channels together. Use saved page tokens. |
 | YouTube metadata | YouTube Data API v3 | Up to 50 IDs per request. Reuse valid results for 24 hours. Replace missing videos. |
 | Bilibili | Simplified Chinese searches, creator lists and Home | Convert Traditional Chinese keywords. Reject incompatible scripts. Keep discovery anonymous. |
+| Bilibili Home | Empty feed with only loading placeholders | Verify the Home request. Record `placeholders_only` and zero videos. Continue with keyword searches. Pause for verification prompts or unknown formats. |
 | Bilibili metadata | Isolated browser | Start requests at least one second apart. Allow two concurrent requests. Keep cookies out of reports and model inputs. |
 
 ## Admission
