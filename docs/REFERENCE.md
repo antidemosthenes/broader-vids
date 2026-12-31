@@ -827,7 +827,7 @@ npm run release:prepare
 | Commit | Save `broaderVidsRelease.sourceCommit` in `package.json`. Push the version commit and `vX.Y.Z` tag atomically. Reject stale pushes. |
 | Integrity | Check file inclusion, versions, private data exclusions and integrity. Stop on cancellation or preparation failure. |
 | Permissions | Only npm publication receives `id-token: write` through `npm-release`. Separate tag and asset jobs receive `contents: write`. |
-| Publish | Use OIDC and npm `latest`. Allow five minutes for bounded registry checks. Publish GitHub assets after npm success. Keep artifacts seven days. |
+| Publish | Use OIDC. Allow 15 minutes total for npm to list the version and update `latest`. Stop immediately if the archive checksum differs. Publish GitHub assets after npm verification. Keep artifacts seven days. |
 | Synchronize | Merge the exact release commit into `dev`. Preserve existing commits. A conflict affects only this job. |
 
 **Recovery**

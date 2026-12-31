@@ -353,10 +353,10 @@ class ReleaseAutomationTests(unittest.TestCase):
                 clock.value += seconds
 
             def processing(version, **kwargs):
-                if clock.value < 120:
+                if clock.value < 360:
                     return None
                 if version == "latest":
-                    return {"version": "0.1.0" if clock.value < 140 else "0.1.1"}
+                    return {"version": "0.1.0" if clock.value < 420 else "0.1.1"}
                 return existing
 
             with (
@@ -365,19 +365,41 @@ class ReleaseAutomationTests(unittest.TestCase):
                     "time",
                     SimpleNamespace(monotonic=lambda: clock.value, sleep=sleep),
                 ),
-                patch.object(release_ci.sys, "stderr", io.StringIO()),
+                patch.object(release_ci.sys, "stderr", io.StringIO()) as log,
             ):
-                with patch.object(release_ci, "registry", side_effect=processing):
+                with patch.object(
+                    release_ci, "registry", side_effect=processing
+                ) as lookup:
                     self.assertTrue(
                         release_ci.verify_published("0.1.1", archive)["verified"]
                     )
-                    self.assertGreaterEqual(clock.value, 140)
-                    self.assertLess(clock.value, 300)
+                    self.assertGreaterEqual(clock.value, 420)
+                    self.assertLess(clock.value, 480)
+                    self.assertIn(
+                        "does not yet list broader-vids@0.1.1", log.getvalue()
+                    )
+                    self.assertIn("latest tag is 0.1.0", log.getvalue())
+                    queries = [call.args[0] for call in lookup.call_args_list]
+                    self.assertNotIn("0.1.1", queries[queries.index("latest") :])
                 clock.value = 0
                 with patch.object(release_ci, "registry", return_value=None):
-                    with self.assertRaisesRegex(ValueError, "five minutes"):
+                    with self.assertRaisesRegex(
+                        ValueError, "15 minutes.*does not yet list"
+                    ):
                         release_ci.verify_published("0.1.1", archive)
-                    self.assertEqual(clock.value, 300)
+                    self.assertEqual(clock.value, 900)
+                clock.value = 0
+                with patch.object(
+                    release_ci,
+                    "registry",
+                    side_effect=lambda version, **kwargs: None
+                    if version == "latest"
+                    else processing(version, **kwargs),
+                ):
+                    with self.assertRaisesRegex(ValueError, "latest tag is missing"):
+                        release_ci.verify_published("0.1.1", archive)
+                    self.assertEqual(clock.value, 900)
+                clock.value = 0
                 with patch.object(
                     release_ci,
                     "registry",
@@ -385,6 +407,7 @@ class ReleaseAutomationTests(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(ValueError, "differs"):
                         release_ci.verify_published("0.1.1", archive)
+                    self.assertEqual(clock.value, 0)
 
     def test_github_assets_upload_once_and_reject_existing_differences(self):
         with tempfile.TemporaryDirectory() as directory:

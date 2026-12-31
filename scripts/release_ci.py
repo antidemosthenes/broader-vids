@@ -17,6 +17,7 @@ from release import ROOT, REGISTRY, check, filenames, verify as verify_artifacts
 REPO = "antidemosthenes/broader-vids"
 API = "https://api.github.com/repos/" + REPO
 _FIRST_PUBLIC_VERSION = (1, 0, 0)
+_REGISTRY_WAIT_MINUTES = 15
 
 
 def version_tuple(version):
@@ -246,41 +247,44 @@ def publication(version, archive):
 
 
 def verify_published(version, archive):
-    version_tuple(version)
+    target = version_tuple(version)
     expected = integrity(archive)
-    deadline = time.monotonic() + 300
+    deadline = time.monotonic() + 60 * _REGISTRY_WAIT_MINUTES
+    lookup = version
+    pending = f"npm does not yet list broader-vids@{version}."
     delay = 2
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        current = registry(version, timeout=min(15, remaining))
-        if current is not None:
+        current = registry(lookup, timeout=min(15, remaining))
+        if lookup == "latest":
+            if current is not None and version_tuple(current.get("version")) >= target:
+                return {"verified": True, "version": version, "integrity": expected}
+            latest = current["version"] if current is not None else "missing"
+            pending = f"The archive for broader-vids@{version} matches. The npm latest tag is {latest}."
+        elif current is not None:
             if current.get("dist", {}).get("integrity") != expected:
                 raise ValueError(
                     "The registry version differs from the verified archive."
                 )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            latest = registry("latest", timeout=min(15, remaining))
-            if latest is not None and version_tuple(
-                latest.get("version")
-            ) >= version_tuple(version):
-                return {"verified": True, "version": version, "integrity": expected}
+            lookup = "latest"
+            pending = f"Waiting for the npm latest tag to reach {version}."
+            delay = 2
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         print(
-            f"Waiting for npm to expose broader-vids@{version} and its latest tag ({remaining:.0f}s remaining).",
+            f"{pending} Retrying with {remaining:.0f}s remaining.",
             file=sys.stderr,
             flush=True,
         )
         time.sleep(min(delay, remaining))
-        delay = min(10, delay * 2)
+        delay = min(30, delay * 2)
     raise ValueError(
-        "Registry verification timed out after five minutes. "
-        "The package may still be processing. Check npm, then rerun the failed release jobs."
+        f"Registry verification timed out after {_REGISTRY_WAIT_MINUTES} minutes. "
+        f"{pending} Check npm, then rerun the failed release jobs."
     )
 
 
