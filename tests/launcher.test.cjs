@@ -428,11 +428,11 @@ test('setup receipts gate stale engines and refresh atomically across same-versi
     calls.length = 0;
     main(['--data-dir', profile, 'onboarding', 'complete', '--format', 'chat']);
     const completion = calls.find((call) => call.command === executable);
-    assert.deepEqual([...completion.args], ['-m', 'broader_vids', '--data-dir', profile, '--data-dir', profile, 'onboarding', 'complete', '--format', 'chat']);
+    assert.deepEqual([...completion.args], ['-m', 'broader_vids', '--data-dir', profile, 'onboarding', 'complete', '--format', 'chat']);
     calls.length = 0;
     main(['--data-dir', profile, '--host', 'claude', 'onboarding', 'complete', '--format', 'chat', '--model', 'claude-model', '--effort', 'high']);
     const claudeCompletion = calls.find((call) => call.command === executable);
-    assert.deepEqual([...claudeCompletion.args], ['-m', 'broader_vids', '--data-dir', profile, '--data-dir', profile, '--host', 'claude', 'onboarding', 'complete', '--format', 'chat', '--model', 'claude-model', '--effort', 'high']);
+    assert.deepEqual([...claudeCompletion.args], ['-m', 'broader_vids', '--data-dir', profile, '--host', 'claude', 'onboarding', 'complete', '--format', 'chat', '--model', 'claude-model', '--effort', 'high']);
 
     fs.unlinkSync(receipt);
     assert.throws(() => main(['--data-dir', profile, 'onboarding', 'status']), (error) => error.code === 'RUNTIME_BUILD_MISMATCH');

@@ -41,8 +41,7 @@ let rows = [],
   secondary = false,
   preferences,
   preferencesReturnView = "recommendations";
-let returnFocus,
-  earlier = new Map();
+let returnFocus;
 const earlierItems = new Map();
 const ntfySends = new Map();
 const sendNtfy = $("#send-ntfy");
@@ -72,25 +71,16 @@ function reveal(element) {
     if (contentMotion === motion) contentMotion = undefined;
   };
 }
+function showingEarlier() {
+  return state.view === "recommendations" && earlierItems.has(state.platform);
+}
 function currentEntries() {
-  return state.view === "recommendations" && earlier.get(contextKey())
-    ? earlierItems.get(state.platform) ||
-        state.data.pending_items[state.platform]?.filter(
-          (item) =>
-            !state.data.runs[state.platform]?.selected.some(
-              (pick) => pick.canonical_id === item.canonical_id,
-            ),
-        ) ||
-        []
-    : entries();
+  return showingEarlier() ? earlierItems.get(state.platform) : entries();
 }
 function rememberPosition() {
   if (state.view === "preferences" && $("#preferences-page"))
     state.scrolls.set("preferences", $("#preferences-page").scrollTop);
-  state.scrolls.set(
-    contextKey() + ":" + !!earlier.get(contextKey()),
-    listPane.scrollTop,
-  );
+  state.scrolls.set(contextKey() + ":" + showingEarlier(), listPane.scrollTop);
   state.scrolls.set(
     "management:" + state.platform + ":" + state.exclusionTab,
     $("#management").scrollTop,
@@ -163,6 +153,14 @@ async function refresh() {
     for (const items of earlierItems.values())
       for (const item of items) retain(item.canonical_id);
     data.videos = { ...retained, ...data.videos };
+    for (const [platform, items] of Object.entries(data.pending_items)) {
+      const current = new Set(
+        data.runs[platform]?.selected.map((item) => item.canonical_id),
+      );
+      data.pending_items[platform] = items.filter(
+        (item) => !current.has(item.canonical_id),
+      );
+    }
     const activeIds = new Set([
       ...Object.keys(data.videos),
       ...calibration.map((entry) => entry.item.canonical_id),
@@ -365,8 +363,10 @@ const actions = {
       $("#review-back").focus();
       reveal(mobileBody);
     } else {
-      $("#details-body").replaceChildren(content);
+      const body = $("#details-body");
+      body.replaceChildren(content);
       details.showModal();
+      body.scrollTop = 0;
     }
   },
 };
@@ -378,8 +378,7 @@ function move(delta) {
 function renderNtfy() {
   const platform = state.platform;
   const run = state.data.runs[platform];
-  const currentList =
-    state.view === "recommendations" && !earlier.get(contextKey());
+  const currentList = state.view === "recommendations" && !showingEarlier();
   const action = ntfySends.get(platform);
   const busy = Boolean(action?.busy);
   const matchesRun = currentList && action?.runId === run?.id;
@@ -484,7 +483,7 @@ function render() {
     return;
   }
   const items = currentEntries();
-  const nextRoute = contextKey() + ":" + !!earlier.get(contextKey());
+  const nextRoute = contextKey() + ":" + showingEarlier();
   const signature =
     nextRoute +
     ":" +
@@ -501,17 +500,11 @@ function render() {
   const itemName = state.view === "calibration" ? "example" : "video";
   $("#list-label").textContent =
     `${platformName(state.platform)} · ${items.length} ${itemName}${items.length === 1 ? "" : "s"}`;
-  const pending =
-    state.data.pending_items[state.platform]?.filter(
-      (item) =>
-        !state.data.runs[state.platform]?.selected.some(
-          (pick) => pick.canonical_id === item.canonical_id,
-        ),
-    ).length || 0;
+  const pending = state.data.pending_items[state.platform]?.length || 0;
   const run = state.data.runs[state.platform];
   const preview =
     state.view === "recommendations" &&
-    !earlier.get(contextKey()) &&
+    !showingEarlier() &&
     run?.provisional &&
     items.length > 0;
   $("#round-notice").hidden = !preview;
@@ -519,9 +512,8 @@ function render() {
     ? `Provisional preview · ${run.assessed} of ${run.inspection} assessed. This list is not yet published. You can save ratings now.`
     : "";
   $("#pending-toggle").hidden =
-    state.view !== "recommendations" ||
-    (!pending && !earlier.get(contextKey()));
-  $("#pending-toggle").textContent = earlier.get(contextKey())
+    state.view !== "recommendations" || (!pending && !showingEarlier());
+  $("#pending-toggle").textContent = showingEarlier()
     ? "Current picks"
     : `Earlier unwatched (${pending})`;
   const emptyList = $("#empty-list");
@@ -681,17 +673,9 @@ if ($("#preferences-page")) {
 }
 $("#pending-toggle").onclick = () => {
   rememberPosition();
-  if (!earlier.get(contextKey()))
-    earlierItems.set(
-      state.platform,
-      state.data.pending_items[state.platform]?.filter(
-        (item) =>
-          !state.data.runs[state.platform]?.selected.some(
-            (pick) => pick.canonical_id === item.canonical_id,
-          ),
-      ) || [],
-    );
-  earlier.set(contextKey(), !earlier.get(contextKey()));
+  if (showingEarlier()) earlierItems.delete(state.platform);
+  else
+    earlierItems.set(state.platform, state.data.pending_items[state.platform]);
   render();
   reveal(listPane);
 };

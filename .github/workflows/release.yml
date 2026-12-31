@@ -105,7 +105,7 @@ jobs:
   prepare:
     needs: [resolve, checks]
     if: >-
-      always() && needs.resolve.result == 'success' &&
+      !cancelled() && needs.resolve.result == 'success' &&
       ((needs.resolve.outputs.manual == 'false' && needs.checks.result == 'skipped') ||
        (needs.resolve.outputs.manual == 'true' && needs.checks.result == 'success'))
     runs-on: ubuntu-latest

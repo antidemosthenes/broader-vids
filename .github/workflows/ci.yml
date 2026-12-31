@@ -32,6 +32,9 @@ jobs:
         run: uv run --no-sync python -m unittest discover -s tests -p test_caption_recovery.py -k CaptionRecoveryTests
       - name: Test downloader updates and YouTube Data API with offline fixtures
         run: uv run --no-sync python -m unittest tests/test_downloader_updates.py tests/test_youtube_api.py
+      - name: Check course grouping, classification, scoring and dashboard state without media dependencies
+        working-directory: tests
+        run: uv run --no-sync python -m unittest test_collection_series.py test_interest_alignment.py test_duration_ranking.py test_dashboard_rounds.py
       - run: npm ci --ignore-scripts
       - run: uv run --no-sync ruff check src tests scripts
       - run: uv run --no-sync ruff format --check src tests scripts

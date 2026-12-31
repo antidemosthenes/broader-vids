@@ -405,7 +405,7 @@ def save_recommendation_report(store, report):
     if report.get("course_series_warnings"):
         lines.extend(
             [
-                f"Recorded-course classification remains uncertain for {len(report['course_series_warnings'])} long multipart videos. Their course-series deduction is zero.",
+                f"Recorded-course classification remains uncertain for {len(report['course_series_warnings'])} videos in long series. Their course-series deduction is zero.",
                 "",
             ]
         )

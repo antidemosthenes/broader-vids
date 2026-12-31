@@ -903,6 +903,75 @@ class InterestAlignmentTests(unittest.TestCase):
                     self.assertNotIn("interest_alignment", selected)
                     self.assertTrue(published["state"]["alignment_warnings"])
 
+    def test_collection_alignment_survives_resume_and_tracks_membership(self):
+        from broader_vids.recommendations.ranking import rank_slate
+        from test_collection_series import collection_view, with_collection
+
+        run = self.create_run(
+            [(1, "Physics", "Science", [])],
+            platform="bilibili",
+            overrides={"ranking_policy_version": 12},
+        )
+        item = run["state"]["shortlist"][0]
+        view = collection_view(
+            [f"Physics Lecture {i}" for i in range(1, 7)] + ["Trailer"]
+        )
+        item["engagement"] = with_collection(view)["engagement"]
+        item["engagement_score"] = {"score": 50}
+        calls = []
+
+        def runner(prompt, *_args):
+            calls.append(prompt)
+            series = json.loads(prompt.split("\n", 1)[1])["videos"][0]["course_series"]
+            self.assertEqual(series["part_count"], 6)
+            self.assertNotIn("member_ids", series)
+            self.assertNotIn("Trailer", prompt)
+            response = self.response_for(prompt)
+            response["course_recordings"] = [
+                {
+                    "canonical_id": item["canonical_id"],
+                    "status": "recorded_course",
+                    "confidence": "medium",
+                    "rationale": "Recorded classroom lectures.",
+                }
+            ]
+            return response, {}
+
+        self.prepare(run, runner)
+        run = self.store.get(run["id"])
+        self.prepare(run, runner)
+        self.assertEqual(len(calls), 1)
+        state = run["state"]
+        items = aligned_items(run, state["shortlist"])
+        for version, expected in [(11, 75), (12, 50)]:
+            ranked = rank_slate(
+                items,
+                state["evidence"],
+                run["settings"]["profile"],
+                {
+                    "quality": 1,
+                    "interest": 0,
+                    "engagement": 0,
+                    "recency": 0,
+                    "diversity": 0,
+                },
+                ranking_policy_version=version,
+            )
+            self.assertEqual(ranked[0]["score"], expected)
+        self.assertEqual(
+            len(ranked[0]["ranking_adjustments"]["course_series"]["member_ids"]), 6
+        )
+        collection = state["shortlist"][0]["engagement"]["collection"]
+        collection["member_ids"][1] = candidate(20, "bilibili")["video_id"]
+        self.assertNotIn(
+            "interest_alignment", aligned_items(run, state["shortlist"])[0]
+        )
+        self.prepare(run, runner)
+        collection["total_duration_seconds"] += 1
+        self.assertNotIn(
+            "interest_alignment", aligned_items(run, state["shortlist"])[0]
+        )
+
     def test_course_classification_shares_the_batch_and_reuses_verified_records(self):
         from broader_vids.recommendations.ranking import (
             CURRENT_RANKING_POLICY,
@@ -987,8 +1056,8 @@ class InterestAlignmentTests(unittest.TestCase):
             },
             ranking_policy_version=CURRENT_RANKING_POLICY,
         )
-        self.assertEqual([item["score"] for item in ranked], [75, 75, 65])
-        self.assertEqual(ranked[-1]["ranking_adjustments"]["course_series_penalty"], 10)
+        self.assertEqual([item["score"] for item in ranked], [75, 75, 50])
+        self.assertEqual(ranked[-1]["ranking_adjustments"]["course_series_penalty"], 25)
         self.assertNotIn("course_series_warnings", run["state"])
         first = run["state"]["shortlist"][0]
         record = run["state"]["interest_alignment"]["records"][first["canonical_id"]]

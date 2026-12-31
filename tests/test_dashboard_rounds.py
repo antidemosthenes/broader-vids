@@ -47,6 +47,44 @@ def make_round(store, platform="youtube", *, published=False, items=True, index=
 
 
 class DashboardRoundTests(unittest.TestCase):
+    def test_dashboard_omits_raw_collection_data_and_preserves_saved_evidence(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            closing(Store(directory)) as store,
+        ):
+            set_profile(store, ["physics"])
+            rid, item = make_round(store, "bilibili", published=True)
+            series = {
+                "series_name": "Physics",
+                "part_count": 2,
+                "member_ids": ["a", "b"],
+            }
+            item["engagement"] = {"collection": series, "pages": [{"page": 1}]}
+            item["ranking_adjustments"] = {
+                "course_series": series,
+                "course_series_penalty": 25,
+            }
+            run = store.get(rid)
+            run["state"]["selected"] = [item]
+            store.save(run)
+            store.db.execute(
+                "INSERT INTO video_state VALUES(?,?,?,0,0,1,'fixture')",
+                (item["canonical_id"], "bilibili", json.dumps(item)),
+            )
+            data = dashboard_state(store)
+            for entry in (
+                data["runs"]["bilibili"]["selected"][0],
+                data["pending_items"]["bilibili"][0],
+            ):
+                self.assertNotIn("engagement", entry)
+                adjustment = entry["ranking_adjustments"]
+                self.assertEqual(adjustment["course_series_penalty"], 25)
+                self.assertEqual(
+                    adjustment["course_series"],
+                    {"series_name": "Physics", "part_count": 2},
+                )
+            self.assertEqual(store.get(rid)["state"]["selected"][0], item)
+
     def test_previews_are_visible_without_publication_or_read_side_effects(self):
         with (
             tempfile.TemporaryDirectory() as directory,

@@ -6,7 +6,8 @@ from broader_vids.recommendations.engagement import rate_scores
 from broader_vids.exploration.domains import normalized
 from broader_vids.recommendations.originality import provenance
 from broader_vids.creators import excluded
-from broader_vids.recommendations.series import long_series
+from broader_vids.recommendations.series import series_details
+from broader_vids.recommendations.collection_series import COLLECTION_SERIES_POLICY
 from broader_vids.recommendations.relevance import (
     ADAPTIVE_RANKING_POLICY,
     EXECUTED_QUERY_POLICY,
@@ -25,7 +26,7 @@ from broader_vids.recommendations.screening import (
 
 
 LINEAR_TOPIC_COST_POLICY = 11
-CURRENT_RANKING_POLICY = LINEAR_TOPIC_COST_POLICY
+CURRENT_RANKING_POLICY = COLLECTION_SERIES_POLICY
 SUPPORTED_RANKING_POLICIES = (
     1,
     2,
@@ -37,6 +38,7 @@ SUPPORTED_RANKING_POLICIES = (
     EXECUTED_QUERY_POLICY,
     SHORTLIST_RELEVANCE_POLICY,
     ADAPTIVE_RANKING_POLICY,
+    LINEAR_TOPIC_COST_POLICY,
     CURRENT_RANKING_POLICY,
 )
 
@@ -285,22 +287,22 @@ def rank_slate(
     courses = {}
     if ranking_policy_version >= 5:
         for item in pool:
-            series = long_series(item)
+            series = series_details(item, ranking_policy_version)
             if not series:
+                continue
+            details = {
+                key: value
+                for key, value in series.items()
+                if key not in ("title", "description", "part_titles")
+            }
+            if "reason" in details:
+                courses[item["canonical_id"]] = details
                 continue
             classification = item.get("interest_alignment", {}).get(
                 "course_recording", {}
             )
             courses[item["canonical_id"]] = {
-                **{
-                    key: series[key]
-                    for key in (
-                        "source",
-                        "video_id",
-                        "part_count",
-                        "total_duration_seconds",
-                    )
-                },
+                **details,
                 "status": classification.get("status", "unknown"),
                 "confidence": classification.get("confidence", "low"),
                 "rationale": classification.get(
@@ -308,8 +310,8 @@ def rank_slate(
                 ),
             }
     course_penalties = {
-        key: 10
-        if details["status"] == "recorded_course"
+        key: 25
+        if details.get("status") == "recorded_course"
         and details["confidence"] in ("medium", "high")
         else 0
         for key, details in courses.items()

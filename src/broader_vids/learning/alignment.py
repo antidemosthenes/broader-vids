@@ -64,7 +64,7 @@ def fingerprint(item, observation, settings, snapshot=None):
     ):
         value["assessed_relevance_policy"] = SHORTLIST_RELEVANCE_POLICY
     if settings.get("ranking_policy_version", 1) >= 5:
-        series = long_series(item)
+        series = long_series(item, settings["ranking_policy_version"])
         if series:
             value["course_series"] = series
     return hashlib.sha256(
@@ -314,11 +314,7 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
         key = item["canonical_id"]
         observation = state["evidence"].get(key, {})
         topics = readable_topics(observation.get("topics") or {})
-        series = (
-            long_series(item)
-            if settings.get("ranking_policy_version", 1) >= 5
-            else None
-        )
+        series = long_series(item, ranking_policy) if ranking_policy >= 5 else None
         quality = observation.get("quality")
         relevant_quality = (
             policy >= 3
@@ -372,7 +368,15 @@ def prepare_alignment(store, run, save, remaining, *, runner=None, runtime=None)
                 "confidence": topics.get("confidence", "unknown"),
             },
             "summary": observation.get("summary", "")[:600],
-            **({"course_series": series} if missing_course else {}),
+            **(
+                {
+                    "course_series": {
+                        k: v for k, v in series.items() if k != "member_ids"
+                    }
+                }
+                if missing_course
+                else {}
+            ),
             **({"match_interests": False} if "matches" in cached else {}),
             **({"search_intents": intents} if missing_search else {}),
             **({"classify_travel": True} if missing_travel else {}),
@@ -683,7 +687,9 @@ def _warnings(state, alignment, pending, settings):
         for item in state["shortlist"][:35]:
             key = item["canonical_id"]
             observation = state["evidence"].get(key, {})
-            if observation.get("quality") is None or not long_series(item):
+            if observation.get("quality") is None or not long_series(
+                item, settings["ranking_policy_version"]
+            ):
                 continue
             record = alignment["records"].get(key, {})
             if record.get("fingerprint") != fingerprint(
