@@ -12,6 +12,7 @@ from broader_vids.discovery.languages import search_query
 
 
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}\Z")
+BILIBILI_HOME = "https://www.bilibili.com/zh-Hans"
 
 
 def duration_seconds(label):
@@ -249,13 +250,43 @@ class Cards(HTMLParser):
             self.stack[-1].text.append(data)
 
 
-def bilibili_cards(body, creator_id=None):
+def _home_placeholders(cards, state):
+    match state:
+        case {"feed": {"data": {"recommend": feed, "head": {"recommend": []}}}}:
+            if feed != {} or "searchResponse" in state:
+                return False
+        case _:
+            return False
+    return bool(cards) and all(
+        "feed-card" in card.attrs.get("class", "").split()
+        and len(card.children) == 1
+        and {"bili-video-card__skeleton", "loading_animation"}.issubset(
+            card.children[0].attrs.get("class", "").split()
+        )
+        and not card.content().strip()
+        and not any(node.tag == "a" for node in card.nodes())
+        for card in cards
+    )
+
+
+def _search_response(state):
+    match state:
+        case {"searchResponse": {"searchAllResponse": {"result": list()} as response}}:
+            return response
+        case _:
+            raise AccessPaused("Bilibili returned unrecognized search results.")
+
+
+def bilibili_cards(body, creator_id=None, *, home=False):
     parser = Cards()
     parser.feed(body)
+    cards = [
+        node
+        for node in parser.root.nodes()
+        if "bili-video-card" in node.attrs.get("class", "").split()
+    ]
     items, seen, valid_cards = [], set(), 0
-    for card in parser.root.nodes():
-        if "bili-video-card" not in card.attrs.get("class", "").split():
-            continue
+    for card in cards:
         nodes = list(card.nodes())
         hrefs = [n.attrs.get("href", "") for n in nodes if n.tag == "a"]
         link = next(
@@ -328,15 +359,16 @@ def bilibili_cards(body, creator_id=None):
         )
     if not items and not valid_cards:
         state = pinia_state(body)
-        if state is not None:
-            response = state.get("searchResponse", {}).get("searchAllResponse")
-            if not isinstance(response, dict) or not isinstance(
-                response.get("result"), list
+        if home:
+            if re.search(
+                r"安全验证|验证码|captcha|security check", parser.root.content(), re.I
             ):
-                raise AccessPaused(
-                    "Bilibili public state did not contain a recognized search-results response."
-                )
-            for node in walk(response):
+                raise AccessPaused("Bilibili Home requires verification.")
+            if _home_placeholders(cards, state):
+                return []
+            raise AccessPaused("Bilibili Home returned an unrecognized page.")
+        if state is not None:
+            for node in walk(_search_response(state)):
                 identifier = node.get("bvid", "")
                 owner_id = str(node.get("mid", ""))
                 if (
@@ -383,7 +415,7 @@ class BilibiliDiscovery:
         self.http = http
 
     def home(self):
-        return bilibili_cards(self.http.get("https://www.bilibili.com/zh-Hans")), None
+        return bilibili_cards(self.http.get(BILIBILI_HOME), home=True), None
 
     def search(self, query, page=1, order="totalrank"):
         return self._search(search_query("bilibili", query), page, order)

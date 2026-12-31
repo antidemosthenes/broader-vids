@@ -30,8 +30,8 @@ jobs:
       - run: uv sync --locked
       - name: Check caption processing without optional media dependencies
         run: uv run --no-sync python -m unittest discover -s tests -p test_caption_recovery.py -k CaptionRecoveryTests
-      - name: Test downloader updates and YouTube Data API with offline fixtures
-        run: uv run --no-sync python -m unittest tests/test_downloader_updates.py tests/test_youtube_api.py
+      - name: Test discovery, downloader updates and YouTube Data API with offline fixtures
+        run: uv run --no-sync python -m unittest tests/test_discovery.py tests/test_downloader_updates.py tests/test_youtube_api.py
       - name: Check course grouping, classification, scoring and dashboard state without media dependencies
         working-directory: tests
         run: uv run --no-sync python -m unittest test_collection_series.py test_interest_alignment.py test_duration_ranking.py test_dashboard_rounds.py

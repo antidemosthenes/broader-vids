@@ -16,6 +16,7 @@ from broader_vids.discovery.service import (
     write_discovery_report,
 )
 from broader_vids.discovery.sources import (
+    BILIBILI_HOME,
     bilibili_cards,
     duration_seconds,
     youtube_page,
@@ -23,6 +24,15 @@ from broader_vids.discovery.sources import (
 from broader_vids.http import AccessPaused, BudgetExhausted
 from broader_vids.discovery.state import pinia_state
 from broader_vids.storage import Store
+
+
+HOME_PLACEHOLDERS = (
+    '<div class="bili-video-card feed-card">'
+    '<div class="bili-video-card__skeleton loading_animation">'
+    '<div class="bili-video-card__skeleton--cover"></div></div></div>'
+    "<script>window.__pinia=(function(){return {feed:{data:{recommend:{},"
+    "head:{recommend:[]}}}}}())</script>"
+)
 
 
 def bvid(number):
@@ -200,6 +210,64 @@ class DiscoveryTests(unittest.TestCase):
                 origin["receipt"]["sha256"] = "unverified"
         self.assertFalse(
             discovery_checks(self.store, run)["at_least_100_observed_candidates"]
+        )
+
+    def test_resume_from_bilibili_home_placeholders_requires_a_verified_page(self):
+        class HomeHttp(FixtureHttp):
+            body = "<html>Unknown page</html>"
+
+            def get(self, url):
+                if url == BILIBILI_HOME:
+                    return self.record(url, self.body)
+                return super().get(url)
+
+        identifier = create_discovery(self.store, "bilibili", curated=True)
+        paused = execute_discovery(self.store, identifier, HomeHttp)
+        self.assertEqual(paused["status"], "paused")
+        self.assertIn("Bilibili Home", paused["reason"])
+        self.assertEqual(paused["state"]["phase"], "bootstrap")
+        self.assertEqual(paused["state"]["pages"], [])
+
+        HomeHttp.body = HOME_PLACEHOLDERS
+        run = execute_discovery(self.store, identifier, HomeHttp)
+        self.assertEqual(run["status"], "completed")
+        report = discovery_report(self.store, identifier)
+        self.assertNotIn("home", report["source_counts"])
+        self.assertGreater(report["source_counts"]["search"], 0)
+        self.assertGreater(report["source_counts"]["creator_search"], 0)
+        home = report["pages"][0]
+        self.assertEqual(home["home_status"], "placeholders_only")
+        self.assertEqual(home["returned"], 0)
+        self.assertTrue(report["checks"]["bilibili_home_observed"])
+
+        page = run["state"]["pages"][0]
+        for receipt in (
+            {**page["receipt"], "sha256": "unverified"},
+            run["state"]["pages"][1]["receipt"],
+            None,
+        ):
+            page["receipt"] = receipt
+            self.assertFalse(
+                discovery_checks(self.store, run)["bilibili_home_observed"]
+            )
+
+    def test_bilibili_placeholder_exception_is_specific_to_empty_home_feeds(self):
+        with self.assertRaisesRegex(AccessPaused, "search"):
+            bilibili_cards(HOME_PLACEHOLDERS)
+        for body in (
+            HOME_PLACEHOLDERS.replace("recommend:{}", "recommend:{videos:[1]}"),
+            HOME_PLACEHOLDERS.replace("loading_animation", "hide"),
+            HOME_PLACEHOLDERS.replace("feed-card", "unknown"),
+            HOME_PLACEHOLDERS + "<div>安全验证</div>",
+            HOME_PLACEHOLDERS + '<div class="bili-video-card"></div>',
+            "<p>暂无数据</p>",
+            "<script>window.__pinia=(function(){return {searchResponse:{searchAllResponse:{result:[]}}}}())</script>",
+        ):
+            with self.subTest(body=body), self.assertRaises(AccessPaused):
+                bilibili_cards(body, home=True)
+        self.assertEqual(
+            bilibili_cards(HOME_PLACEHOLDERS + card(7), home=True),
+            bilibili_cards(card(7)),
         )
 
     def test_interrupt_resume_preserves_query_and_avoids_duplicates(self):
